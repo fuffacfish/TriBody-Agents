@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "project_name": "TriBody 三体 Agent 监工台",
+  "default_language": "zh",
+  "default_theme": "dark",
+  "lane": "auto",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "roles": {
+    "hub": {
+      "id": "hub",
+      "name": "Hub",
+      "provider": "Gemini",
+      "model": "Gemini 4 Neon",
+      "role_en": "Coordinate & Verify",
+      "role_zh": "中枢调度与验收",
+      "color": "#3B82F6",
+      "accent": "#7C3AED",
+      "radius": 0.59
+    },
+    "executor": {
+      "id": "executor",
+      "name": "Executor",
+      "provider": "Codex",
+      "model": "GPT-6.3 Astra",
+      "role_en": "Execute & Deliver",
+      "role_zh": "主力执行与交付",
+      "color": "#10A37F",
+      "accent": "#34D399",
+      "radius": 0.31
+    },
+    "advisor": {
+      "id": "advisor",
+      "name": "Advisor",
+      "provider": "Claude",
+      "model": "Claude Opus",
+      "role_en": "Consult on Gates",
+      "role_zh": "关键关口顾问",
+      "color": "#D97757",
+      "accent": "#FFB547",
+      "radius": 0.34
+    }
+  },
+  "routing": {
+    "executor_profile": "astra63",
+    "hub_thin_threshold_pct": 30.0,
+    "executor_recovery_threshold_pct": 20.0,
+    "advisor_breaker_threshold_pct": 30.0,
+    "advisor_no_source_read_pct": 40.0,
+    "quota_stale_after_seconds": 21600,
+    "rework_stop_limit": 3,
+    "must_consult_projects": []
+  },
+  "executors": {
+    "codex": {
+      "command": ["codex", "exec", "{prompt}"],
+      "timeout_seconds": 600,
+      "max_log_bytes": 16384
+    }
+  },
+  "collectors": {
+    "antigravity": {
+      "enabled": false
+    },
+    "codex_quota": {
+      "enabled": true
+    },
+    "codex_sessions": {
+      "enabled": false,
+      "active_window_seconds": 600,
+      "max_satellites": 6
+    }
+  },
+  "advisor_gates": {
+    "window_seconds": 18000,
+    "normal_limit": 3,
+    "unknown_quota_limit": 2,
+    "breaker_limit": 0,
+    "allowed_gates": [
+      "visual_or_tone",
+      "major_plan_fork",
+      "rework_arbitration"
+    ]
+  },
+  "workflow_profile": {
+    "subscriptions": {"codex": "unknown", "gemini": "unknown"},
+    "interview_completed": false,
+    "primary_domain": "",
+    "approval_boundaries": [
+      "Destructive deletes or force pushes",
+      "Public publishing or external messages",
+      "Credentials, secrets, or billing actions"
+    ]
+  }
+}

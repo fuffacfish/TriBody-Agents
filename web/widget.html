@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>TriBody — 迷你监工小窗</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-512.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/i18n.js" defer></script>
+  <script src="/codex-quota.js" defer></script>
+  <script src="/widget.js" defer></script>
+</head>
+<body class="widget-mode">
+  <main class="widget-card">
+    <div class="menubar-popover-head">
+      <div class="brand-group">
+        <img src="/favicon.svg" alt="" class="brand-icon" style="width:20px;height:20px">
+        <strong id="widgetStatus">TriBody</strong>
+      </div>
+      <time id="widgetUpdated"></time>
+    </div>
+    <div id="widgetRings" class="popover-rings"></div>
+    <div id="widgetDecision" class="popover-section" hidden></div>
+    <div id="widgetTasks" class="popover-section"></div>
+    <p id="widgetRoute" class="empty-note" style="margin:8px 0 0;line-height:1.45"></p>
+    <div class="menubar-popover-foot">
+      <a class="nav-link" href="/" target="_blank" rel="noopener" data-i18n="tabOverview">Cockpit</a>
+      <a class="nav-link" href="/orbit" target="_blank" rel="noopener" data-i18n="btnOrbitFull">3D Orbit ↗</a>
+      <button type="button" id="widgetRefresh" data-i18n="btnRefresh">Refresh</button>
+    </div>
+  </main>
+</body>
+</html>

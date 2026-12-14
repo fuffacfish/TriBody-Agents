@@ -1,0 +1,22 @@
+{
+  "name": "TriBody 三体 Agent 监工台",
+  "short_name": "三体监工台",
+  "description": "免系统权限的三体多 Agent 协同网页监工台与 3D 星盘视觉系统。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#041017",
+  "theme_color": "#041017",
+  "icons": [
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

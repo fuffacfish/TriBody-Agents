@@ -1,0 +1,231 @@
+"""Exercise Hub permissions, persistence and quota mapping over local HTTP."""
+
+import json
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+from tribody.antigravity import CACHE as AGY_CACHE
+from tribody.codex_quota import CACHE as CODEX_CACHE
+from tribody.config import _atomic_write_json, update_config
+from tribody.orbit import project_orbit
+from tribody.server import HUB_SWITCH_VERSION, TriBodyApp, TriBodyHTTPServer, make_handler
+from tribody.store import utc_now
+
+
+class HubSwitchTests(unittest.TestCase):
+    def setUp(self):
+        activity_stub = patch(
+            "tribody.antigravity.collect_activity",
+            return_value={"status": "ok", "unattributed": 0, "sessions": []},
+        )
+        activity_stub.start()
+        self.addCleanup(activity_stub.stop)
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.home = Path(storage.name)
+        update_config(self.home, {
+            "roles": {"hub": {"provider": "Codex"}},
+            "hub_switch": {"gemini_model": "Gemini 4 Neon"},
+            "collectors": {"antigravity": {"enabled": True}},
+        })
+        now = int(time.time())
+        _atomic_write_json(self.home / CODEX_CACHE, {
+            "status": "ok", "checked_at": now,
+            "windows": {"300": {"remaining_pct": 32, "resets_at": now + 3600}},
+        })
+        _atomic_write_json(self.home / AGY_CACHE, {
+            "status": "ok", "quotas": {"gemini": {
+                "remaining_pct": 40, "source": "agy_usage", "synced_at": utc_now(),
+                "window_label": "5h", "resets_at": "2000-01-01T00:00:00Z",
+                "windows": {
+                    "300": {"remaining_pct": 40, "resets_at": "2000-01-01T00:00:00Z"},
+                    "10080": {"remaining_pct": 72, "resets_at": None},
+                },
+            }},
+        })
+        self.app = TriBodyApp(self.home)
+        self.addCleanup(self.app.close)
+        for monitor in (self.app.monitor, self.app.codex_quota):
+            stub = patch.object(monitor, "configure")
+            stub.start()
+            self.addCleanup(stub.stop)
+        self.handler = make_handler(self.app)
+        self.server = TriBodyHTTPServer(("127.0.0.1", 0), self.handler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def request(self, path, *, payload=None, headers=None, host="127.0.0.1"):
+        data = json.dumps(payload).encode() if payload is not None else None
+        url = f"http://{host}:{self.server.server_port}{path}"
+        req = urllib.request.Request(url, data=data, headers=headers or {})
+        try:
+            with self.opener.open(req, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, json.load(error)
+
+    def switch(self, provider, host="127.0.0.1"):
+        headers = {"X-TriBody-Local": "1", "Origin": f"http://{host}:{self.server.server_port}"}
+        return self.request("/api/hub", payload={"provider": provider}, headers=headers, host=host)
+
+    def test_executor_switch_local_only_and_existing_tasks(self):
+        headers = {"X-TriBody-Local": "1", "Origin": f"http://127.0.0.1:{self.server.server_port}"}
+        def switch(mode, h=headers):
+            return self.request("/api/executor",payload={"provider":mode},headers=h)[0]
+        self.assertEqual(switch("Gemini",{}),403)
+        self.assertEqual(switch("Gemini",dict(headers, Origin="https://other.invalid")),403)
+        self.assertEqual(switch("Claude"),400)
+        old = self.app.store.create_task("old")
+        self.assertEqual(switch("Gemini"),200)
+        self.assertEqual(self.app.snapshot()["executor_provider"],"Gemini")
+        self.assertEqual(self.app.snapshot()["quotas"]["executor"]["remaining_pct"],72)
+        self.assertEqual(self.app.snapshot()["quotas"]["hub"]["remaining_pct"],32)
+        self.assertEqual(self.switch("Gemini")[0],200)
+        self.assertEqual(self.app.snapshot()["quotas"]["executor"]["shared_with"],"hub")
+        new = self.app.store.create_task("new")
+        self.assertEqual(switch("Auto"),200)
+        self.assertEqual(self.app.snapshot()["executor_mode"],"Auto")
+        self.assertEqual([t["executor_mode"] for t in self.app.store.get_tasks()],["Gemini","Codex"])
+        self.assertEqual(switch("Codex"),200)
+        self.app.demo_mode = True
+        self.assertEqual(switch("Auto"),403)
+
+    def test_both_modes_preserve_executor_tasks_and_quota_sources(self):
+        self.app.store.create_task("Already running")
+        tasks_before = self.app.store.tasks_path.read_bytes()
+        config_before = self.app.store.get_config()
+        self.assertEqual(self.request("/api/health")[1]["hub_switch_version"], HUB_SWITCH_VERSION)
+        for provider, host in (("Gemini", "localhost"), ("Codex", "127.0.0.1"), ("Gemini", "localhost")):
+            self.assertEqual(self.switch(provider, host), (200, {"ok": True, "provider": provider}))
+            state = self.request("/api/state", host=host)[1]
+            self.assertEqual(state["hub_provider"], provider)
+            self.assertTrue(state["can_switch_hub"])
+            self.assertIsNone(state["hub_switch_reason"])
+            self.assertEqual(state["config"]["roles"]["executor"], config_before["roles"]["executor"])
+            self.assertEqual(state["config"]["executors"], config_before["executors"])
+            self.assertEqual(state["config"]["collectors"], config_before["collectors"])
+            self.assertEqual(state["quotas"]["executor"]["remaining_pct"], 32)
+            self.assertEqual(state["orbit"]["nodes"][0]["provider"], provider)
+            hub = state["quotas"]["hub"]
+            if provider == "Codex":
+                self.assertEqual(hub, dict(state["quotas"]["executor"], shared_with="executor"))
+            else:
+                self.assertEqual((hub["source"], hub["remaining_pct"]), ("agy_usage", 72))
+        self.assertEqual(self.app.store.tasks_path.read_bytes(), tasks_before)
+        restarted = TriBodyApp(self.home)
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.snapshot()["hub_provider"], "Gemini")
+
+    def test_orbit_provider_and_shared_quota_for_all_combinations(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        headers = {"X-TriBody-Local": "1", "Origin": origin}
+        combinations = (
+            ("Gemini", "Gemini", None, "hub"),
+            ("Gemini", "Codex", None, None),
+            ("Codex", "Codex", "executor", None),
+            ("Codex", "Gemini", None, None),
+        )
+        for hub, executor, hub_shared, executor_shared in combinations:
+            with self.subTest(hub=hub, executor=executor):
+                self.assertEqual(self.switch(hub)[0], 200)
+                self.assertEqual(self.request("/api/executor", payload={"provider": executor},
+                                              headers=headers)[0], 200)
+                nodes = {node["id"]: node for node in self.app.snapshot()["orbit"]["nodes"]}
+                self.assertEqual((nodes["hub"]["provider"], nodes["hub"]["shared_with"]),
+                                 (hub, hub_shared))
+                self.assertEqual((nodes["executor"]["provider"], nodes["executor"]["shared_with"]),
+                                 (executor, executor_shared))
+                for role, provider in (("hub", hub), ("executor", executor)):
+                    node = nodes[role]
+                    self.assertTrue(node["model"])
+                    if provider == "Gemini":
+                        self.assertEqual(node["source"], "agy_usage")
+                        self.assertEqual(node["model"], "Gemini 4 Neon" if role == "hub" else "gemini-4-neon-medium")
+                        self.assertEqual(node["quota_windows"], {"10080": {"remaining_pct": 72, "resets_at": None}})
+                        self.assertEqual((node["remaining_pct"], node["window"]), (72, "7d"))
+
+    def test_orbit_uses_active_models_before_config_and_executor_preview(self):
+        state = {
+            "config": {"roles": {"hub": {"model": "Gemini 4 Neon"}, "advisor": {"model": "Claude Opus"}}},
+            "routing": {"executor_preview": {"model": "gpt-6.2-sol"}},
+            "antigravity": {"roles": {"hub": "gemini", "advisor": "claude"}},
+            "sessions": [
+                {"role": "hub", "status": "running", "source": "antigravity", "model": "gemini-4-neon-high"},
+                {"role": "advisor", "status": "idle", "source": "antigravity", "model": "claude-sonnet"},
+                {"role": "executor", "status": "running", "session_id": "RUN-A"},
+            ],
+            "scheduler_recent": [
+                {"run_id": "RUN-B", "phase": "after", "model": "gpt-6-sol"},
+                {"run_id": "RUN-A", "phase": "before", "model": "gpt-6.3-astra"},
+            ],
+        }
+        models = {node["id"]: node["model"] for node in project_orbit(state)["nodes"]}
+        self.assertEqual(models, {"hub": "gemini-4-neon-high", "executor": "gpt-6.3-astra", "advisor": "Claude Opus"})
+        state["sessions"][-1]["status"] = "idle"
+        self.assertEqual(project_orbit(state)["nodes"][1]["model"], "gpt-6.2-sol")
+
+    def test_orbit_does_not_hardcode_codex_shared_quota_label(self):
+        script = Path(__file__).resolve().parents[1] / "web" / "orbit.js"
+        self.assertNotRegex(script.read_text(encoding="utf-8"), r"Codex\s*·\s*(?:共享额度|shared)")
+
+    def test_denials_are_explicit_and_leave_config_untouched(self):
+        config_before = self.app.store.data_dir.joinpath("config.json").read_bytes()
+        marker = {"X-TriBody-Local": "1"}
+        probes = [
+            ({"Origin": "null", **marker}, "hub_invalid_origin"),
+            ({"Origin": f"http://localhost:{self.server.server_port}", **marker}, "hub_invalid_origin"),
+            ({"Host": "example.invalid", **marker}, "hub_invalid_host"),
+            ({}, "hub_request_header"),
+        ]
+        loopback_url = f"http://127.0.0.1:{self.server.server_port}/"
+        for headers, reason in probes:
+            self.assertEqual(self.request("/api/hub", payload={"provider": "Gemini"}, headers=headers),
+                             (403, {"error": reason}))
+            if reason != "hub_request_header":
+                state = self.request("/api/state", headers=headers)[1]
+                self.assertFalse(state["can_switch_hub"])
+                self.assertEqual(state["hub_switch_reason"], reason)
+                self.assertEqual(state["hub_local_url"], loopback_url)
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            self.assertEqual(self.request("/api/hub", payload={"provider": "Gemini"}, headers=marker),
+                             (403, {"error": "hub_local_only"}))
+            self.assertNotIn("hub_local_url", self.request("/api/state")[1])
+        self.assertEqual(self.switch("Other"), (400, {"error": "hub_invalid_provider"}))
+        self.app.configure(demo=True)
+        self.assertEqual(self.request("/api/state?demo=0")[1]["hub_switch_reason"], "hub_demo_mode")
+        self.assertEqual(self.switch("Gemini"), (403, {"error": "hub_demo_mode"}))
+        self.assertEqual((self.home / "config.json").read_bytes(), config_before)
+
+    def test_portless_edge_origin_needs_same_origin_and_exact_referrer(self):
+        for host in ("127.0.0.1", "localhost"):
+            origin = f"http://{host}"
+            headers = {
+                "Origin": origin, "Referer": f"{origin}:{self.server.server_port}/",
+                "Sec-Fetch-Site": "same-origin", "X-TriBody-Local": "1",
+            }
+            with self.subTest(host=host):
+                state = self.request("/api/state", host=host, headers=headers)[1]
+                self.assertTrue(state["can_switch_hub"])
+                self.assertFalse(state["can_configure_antigravity"])
+                self.assertEqual(self.request("/api/hub", host=host, headers=headers,
+                                              payload={"provider": "Gemini"})[0], 200)
+                self.assertEqual(self.request("/api/state", host=host)[1]["hub_provider"], "Gemini")
+                for override in (
+                    {"Referer": f"{origin}/"}, {"Referer": ""},
+                    {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": ""},
+                    {"Origin": "null"}, {"Origin": "http://example.invalid"},
+                ):
+                    status, response = self.request("/api/hub", host=host, headers={**headers, **override},
+                                                    payload={"provider": "Codex"})
+                    self.assertEqual((status, response["error"]), (403, "hub_invalid_origin"))
+                self.assertEqual(self.request("/api/state", host=host)[1]["hub_provider"], "Gemini")
+                self.assertEqual(self.switch("Codex", host=host)[0], 200)

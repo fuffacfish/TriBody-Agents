@@ -1,0 +1,646 @@
+"""Zero-dependency HTTP server for the TriBody Web App, 3D Orbital HUD, and LAN supervision."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import socket
+import threading
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from .antigravity import AntigravityMonitor
+from .codex_quota import CodexQuotaMonitor, enabled as codex_quota_enabled
+from .codex_quota import uses_codex
+from .collectors import InboxCollector, collect_local_sessions_metadata
+from .config import _configure_console_utf8, load_config, repo_root, resolve_data_dir, update_config
+from .demo import build_demo_snapshot, build_demo_tokens
+from .lane import DEFAULT_LANE, LANES, quick_ratio_stats
+from .orbit import project_orbit
+from .providers import MODES, describe
+from .routing import evaluate_routing, reserve_advisor_gate
+from .store import TriBodyStore, utc_now
+
+
+def discover_lan_ips() -> list[str]:
+    """Return non-loopback IPv4 LAN addresses using Python stdlib only."""
+    ips: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith(("127.", "169.254.")):
+                ips.append(ip)
+    except OSError:
+        pass
+    resolved_ips: list[str] = []
+
+    def resolve_hostname() -> None:
+        try:
+            host = socket.gethostname()
+            for info in socket.getaddrinfo(host, None, socket.AF_INET):
+                ip = info[4][0]
+                if ip and not ip.startswith(("127.", "169.254.")) and ip not in resolved_ips:
+                    resolved_ips.append(ip)
+        except OSError:
+            pass
+
+    # Hostname/mDNS resolution can hang offline; never hold up the HTTP response.
+    resolver = threading.Thread(target=resolve_hostname, daemon=True)
+    resolver.start()
+    resolver.join(timeout=0.5)
+    if not resolver.is_alive():
+        ips.extend(ip for ip in resolved_ips if ip not in ips)
+    # A late resolver only touches its private list, not the returned snapshot.
+    return ips
+
+
+HUB_SWITCH_VERSION = 2
+
+
+def scheduler_recent(rows: list[dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
+    """Expose only dispatch telemetry needed by the cockpit, never brief text."""
+    fields = ("at", "provider", "mode", "run_id", "phase", "complexity", "model", "effort", "window",
+              "cost_pct", "attribution", "result")
+    recent = []
+    for row in reversed(rows):
+        if row.get("phase") not in ("before", "after"):
+            continue
+        item = {key: row[key] for key in fields if key in row}
+        item["estimate_pct"] = row.get("estimate_pct")
+        recent.append(item)
+        if len(recent) >= limit:
+            break
+    return recent
+
+
+class HubUnavailable(Exception):
+    """The current mode or configuration prevents switching the Hub."""
+
+
+def _hub_unavailable(config: dict, demo: bool) -> str | None:
+    if demo:
+        return "hub_demo_mode"
+    options = config.get("hub_switch")
+    if not isinstance(options, dict) or not options.get("gemini_model"):
+        return "hub_not_configured"
+    return None
+
+
+class TriBodyApp:
+    """Shared application state for the HTTP server."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        demo_mode: bool = False,
+        listen_host: str = "127.0.0.1",
+        listen_port: int = 8765,
+        read_only_lan: bool = False,
+    ) -> None:
+        self.data_dir = data_dir
+        self.store = TriBodyStore(data_dir)
+        self.inbox = InboxCollector(self.store)
+        self.web_dir = repo_root() / "web"
+        self.assets_dir = repo_root() / "assets"
+        self.demo_mode = demo_mode
+        self.listen_host = listen_host
+        self.listen_port = listen_port
+        self.read_only_lan = read_only_lan
+        self.monitor = AntigravityMonitor(data_dir)
+        self.codex_quota = CodexQuotaMonitor(data_dir, self.store.get_config())
+        self._settings_lock = threading.RLock()
+
+    def configure(self, *, patch: dict | None = None, demo: bool | None = None) -> dict:
+        with self._settings_lock:
+            if demo is not None:
+                self.demo_mode = demo
+            config = update_config(self.data_dir, patch) if patch else self.store.get_config()
+            self.monitor.configure(config, self.demo_mode)
+            self.codex_quota.configure(not self.demo_mode and codex_quota_enabled(config))
+            return config
+
+    def switch_executor(self, mode: str) -> None:
+        with self._settings_lock:
+            reason = _hub_unavailable(self.store.get_config(), self.demo_mode)
+            if reason:
+                raise HubUnavailable(reason)
+            if mode not in MODES:
+                raise ValueError("Invalid executor")
+            self.configure(patch={"executor_mode": mode})
+
+    def switch_lane(self, lane: str) -> None:
+        with self._settings_lock:
+            reason = _hub_unavailable(self.store.get_config(), self.demo_mode)
+            if reason:
+                raise HubUnavailable(reason)
+            self.configure(patch={"lane": lane})
+
+    def switch_hub(self, provider: str) -> None:
+        with self._settings_lock:
+            config = self.store.get_config()
+            reason = _hub_unavailable(config, self.demo_mode)
+            if reason:
+                raise HubUnavailable(reason)
+            model = "Codex Desktop" if provider == "Codex" else config["hub_switch"]["gemini_model"]
+            self.configure(patch={"roles": {"hub": {"provider": provider, "model": model}}})
+
+    def close(self) -> None:
+        self.monitor.configure({}, demo=True)
+        self.codex_quota.close()
+
+    def snapshot(self, force_demo: bool | None = None, lang: str | None = None) -> dict[str, Any]:
+        use_demo = self.demo_mode if force_demo is None else force_demo
+        config = self.store.get_config()
+        if use_demo:
+            snap = build_demo_snapshot(config, lang=lang)
+        else:
+            self.inbox.poll()
+            collect_local_sessions_metadata(self.store)
+            quotas, agy = self.store.quota_snapshot(config)
+            auto_sessions = self.monitor.sessions(agy) if not self.demo_mode else []
+            if self.demo_mode and agy["enabled"]:
+                agy["activity_status"] = "off"
+            gates = self.store.get_gates(limit=100)
+            routing = evaluate_routing(quotas, gates, config)
+            snap = {
+                "is_demo": False,
+                "server_time": utc_now(),
+                "config": config,
+                "quotas": quotas,
+                "routing": routing,
+                "tasks": self.store.get_tasks(),
+                "decisions": self.store.get_decisions(),
+                "sessions": self.store.get_sessions() + auto_sessions,
+                "antigravity": agy,
+                "dispatches": self.store.get_dispatches(limit=24),
+                "gates": list(reversed(gates[-20:])),
+                "scheduler_recent": scheduler_recent(self.store.scheduler_history()),
+            }
+            if config.get("hub_switch"):
+                snap["hub_provider"] = config["roles"]["hub"]["provider"]
+            if uses_codex(config) and not self.demo_mode:
+                enabled = codex_quota_enabled(config)
+                snap["codex_quota"] = {
+                    "enabled": enabled,
+                    "status": quotas["executor"]["status"] if enabled else "off",
+                    "refreshing": enabled and self.codex_quota.refreshing(),
+                    "last_success_at": quotas["executor"].get("last_success_at") if enabled else None,
+                }
+        if not use_demo and config.get("hub_switch"):
+            readings = describe(self.store, config, quotas, routing)
+            recent = snap["scheduler_recent"]
+            running = {r["session_id"] for r in snap["sessions"] if r.get("status") == "running"}
+            active = next((r for r in recent if r.get("run_id") in running and r.get("provider")), None)
+            provider = active["provider"] if active else routing["executor_provider"]
+            snap["executor_mode"] = routing["executor_mode"]
+            snap["executor_provider"] = provider
+            snap["executor_pools"] = readings
+            if provider == "Gemini":
+                quotas["executor"] = dict(readings["Gemini"])
+                if snap["hub_provider"] == "Gemini":
+                    quotas["executor"]["shared_with"] = "hub"
+                else:
+                    quotas["hub"] = dict(quotas["hub"])
+                    quotas["hub"].pop("shared_with", None)
+                snap["config"] = dict(config, roles=dict(config["roles"], executor=dict(
+                    config["roles"]["executor"], provider="Gemini", model="Gemini 4 Neon")))
+        snap["lane"] = config.get("lane", DEFAULT_LANE)
+        snap["lane_stats"] = quick_ratio_stats(None if use_demo else self.store)
+        snap["orbit"] = project_orbit(snap)
+        if not use_demo:
+            snap["config"] = config
+        return snap
+
+    def remote_info(self) -> dict[str, Any]:
+        lan_enabled = self.listen_host in ("0.0.0.0", "::", "")
+        ips = discover_lan_ips()
+        urls = [f"http://{ip}:{self.listen_port}" for ip in ips] if lan_enabled else []
+        orbit_urls = [f"http://{ip}:{self.listen_port}/orbit" for ip in ips] if lan_enabled else []
+        return {
+            "lan_enabled": lan_enabled,
+            "read_only_lan": self.read_only_lan,
+            "host": self.listen_host,
+            "port": self.listen_port,
+            "local_url": f"http://127.0.0.1:{self.listen_port}",
+            "lan_ips": ips,
+            "urls": urls,
+            "orbit_urls": orbit_urls,
+        }
+
+    def tokens(self, days: int = 7, force_demo: bool | None = None) -> dict[str, Any]:
+        days = max(1, min(90, int(days)))
+        use_demo = self.demo_mode if force_demo is None else force_demo
+        if use_demo:
+            return build_demo_tokens(days)
+        return self.store.get_tokens(days)
+
+
+class TriBodyHTTPServer(ThreadingHTTPServer):
+    """Use an exclusive Windows listener so a second service cannot poll alongside it."""
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _is_loopback(self) -> bool:
+            ip = (self.client_address[0] or "").strip()
+            return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+        def _local_settings_error(self, *, hub: bool = False) -> str | None:
+            if not self._is_loopback():
+                return "hub_local_only"
+            host = self.headers.get("Host", "").lower()
+            port = self.server.server_address[1]
+            allowed = {f"{name}:{port}" for name in ("localhost", "127.0.0.1", "[::1]")}
+            if port == 80:
+                allowed.update({"localhost", "127.0.0.1", "[::1]"})
+            if host not in allowed:
+                return "hub_invalid_host"
+            expected = "http://" + host
+            origins = self.headers.get_all("Origin", [])
+            if not origins or origins == [expected]:
+                return None
+            if hub and len(origins) == 1 and self._same_origin_with_omitted_port(host, origins[0]):
+                return None
+            return "hub_invalid_origin"
+
+        def _same_origin_with_omitted_port(self, host: str, origin: str) -> bool:
+            # Some local Edge requests omit the port in Origin. The browser must
+            # independently identify the request and its full referrer as same-origin.
+            expected = urllib.parse.urlsplit("http://" + host)
+            portless_host = expected.netloc.rsplit(":", 1)[0] if expected.port is not None else expected.netloc
+            if origin != "http://" + portless_host or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]:
+                return False
+            referrers = self.headers.get_all("Referer", [])
+            if len(referrers) != 1:
+                return False
+            try:
+                referrer = urllib.parse.urlsplit(referrers[0])
+            except ValueError:
+                return False
+            return referrer.scheme == "http" and referrer.netloc.lower() == host
+
+        def _local_settings(self) -> bool:
+            return self._local_settings_error() is None
+
+        def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_file(self, path: Path) -> None:
+            if not path.exists() or not path.is_file():
+                self._send_json({"error": "not_found"}, HTTPStatus.NOT_FOUND)
+                return
+            mime, _ = mimetypes.guess_type(str(path))
+            if path.suffix == ".svg":
+                mime = "image/svg+xml"
+            elif path.suffix == ".webmanifest":
+                mime = "application/manifest+json; charset=utf-8"
+            elif path.suffix == ".js":
+                mime = "application/javascript; charset=utf-8"
+            elif path.suffix == ".css":
+                mime = "text/css; charset=utf-8"
+            elif path.suffix == ".html":
+                mime = "text/html; charset=utf-8"
+            data = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0 or length > 1_048_576:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+                return parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                return {}
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            demo_q = qs.get("demo", [None])[0]
+            lang_q = qs.get("lang", [None])[0]
+            force_demo = True if demo_q == "1" else (False if demo_q == "0" else None)
+
+            if path == "/api/health":
+                self._send_json({
+                    "ok": True,
+                    "hub_switch_version": HUB_SWITCH_VERSION,
+                    "demo_mode": app.demo_mode,
+                    "read_only_client": app.read_only_lan and not self._is_loopback(),
+                    "server_time": utc_now(),
+                })
+                return
+            if path == "/api/state":
+                snap = app.snapshot(force_demo=force_demo, lang=lang_q)
+                reason = self._local_settings_error(hub=True) or _hub_unavailable(
+                    snap["config"], snap["is_demo"] or app.demo_mode
+                )
+                snap.update(can_switch_hub=reason is None, can_switch_lane=reason is None, hub_switch_reason=reason)
+                if self._is_loopback():
+                    snap["hub_local_url"] = f"http://127.0.0.1:{self.server.server_address[1]}/"
+                snap["read_only_client"] = app.read_only_lan and not self._is_loopback()
+                snap["can_configure_antigravity"] = self._local_settings() and not (app.demo_mode or snap["is_demo"])
+                if "codex_quota" in snap:
+                    snap["codex_quota"]["can_configure"] = self._local_settings()
+                self._send_json(snap)
+                return
+            if path == "/api/orbit":
+                self._send_json(app.snapshot(force_demo=force_demo, lang=lang_q)["orbit"])
+                return
+            if path == "/api/remote-info":
+                self._send_json(app.remote_info())
+                return
+            if path == "/api/tokens":
+                days = int(qs.get("days", ["7"])[0] or 7)
+                self._send_json(app.tokens(days=days, force_demo=force_demo))
+                return
+            if path == "/api/config":
+                self._send_json(load_config(app.data_dir))
+                return
+            if path == "/icon-512.png":
+                self._send_file(app.assets_dir / "tribody-icon.png")
+                return
+
+            routes = {
+                "/": "index.html",
+                "/index.html": "index.html",
+                "/orbit": "orbit.html",
+                "/embed/orbit": "orbit.html",
+                "/widget": "widget.html",
+                "/manifest.webmanifest": "manifest.webmanifest",
+                "/favicon.svg": "favicon.svg",
+                "/favicon.ico": "favicon.svg",
+            }
+            if path in routes:
+                self._send_file(app.web_dir / routes[path])
+                return
+
+            candidate = (app.web_dir / path.lstrip("/")).resolve()
+            if candidate.is_relative_to(app.web_dir.resolve()) and candidate.is_file():
+                self._send_file(candidate)
+                return
+
+            self._send_json({"error": "not_found", "path": path}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+
+            # Optional read-only LAN supervision guard: remote devices (e.g., iPad) can monitor freely
+            if app.read_only_lan and not self._is_loopback():
+                self._send_json(
+                    {"ok": False, "error": "read_only_lan_supervision"},
+                    HTTPStatus.FORBIDDEN,
+                )
+                return
+
+            body = self._read_json_body()
+            try:
+                if path == "/api/demo/toggle":
+                    app.configure(demo=bool(body.get("enabled", not app.demo_mode)))
+                    self._send_json({"ok": True, "demo_mode": app.demo_mode})
+                    return
+                if path in ("/api/hub", "/api/executor", "/api/lane"):
+                    is_executor = path == "/api/executor"
+                    is_lane = path == "/api/lane"
+                    reason = self._local_settings_error(hub=True)
+                    if reason or self.headers.get("X-TriBody-Local") != "1":
+                        self._send_json({"error": reason or "hub_request_header"}, HTTPStatus.FORBIDDEN)
+                        return
+                    field = "lane" if is_lane else "provider"
+                    value = body.get(field)
+                    choices = LANES if is_lane else MODES if is_executor else ("Codex", "Gemini")
+                    if value not in choices:
+                        error = "invalid_lane" if is_lane else "hub_invalid_provider"
+                        self._send_json({"error": error}, HTTPStatus.BAD_REQUEST)
+                        return
+                    try:
+                        if is_lane:
+                            app.switch_lane(value)
+                        elif is_executor:
+                            app.switch_executor(value)
+                        else:
+                            app.switch_hub(value)
+                    except HubUnavailable as exc:
+                        status = HTTPStatus.FORBIDDEN if str(exc) == "hub_demo_mode" else HTTPStatus.CONFLICT
+                        self._send_json({"error": str(exc)}, status)
+                        return
+                    except OSError:
+                        self._send_json({"error": "hub_save_failed"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                        return
+                    self._send_json({"ok": True, field: value})
+                    return
+                if path == "/api/antigravity":
+                    if (not self._local_settings() or self.headers.get("X-TriBody-Local") != "1"
+                            or app.demo_mode):
+                        self._send_json({"ok": False, "error": "local_live_only"}, HTTPStatus.FORBIDDEN)
+                        return
+                    if type(body.get("enabled")) is not bool:
+                        raise ValueError("enabled must be a boolean")
+                    app.configure(patch={"collectors": {"antigravity": {"enabled": body["enabled"]}}})
+                    self._send_json({"ok": True, "enabled": body["enabled"]})
+                    return
+                if path in ("/api/codex-quota", "/api/codex-quota/refresh"):
+                    if (not self._local_settings() or self.headers.get("X-TriBody-Local") != "1"
+                            or app.demo_mode or not uses_codex(app.store.get_config())):
+                        self._send_json({"ok": False, "error": "local_live_codex_only"}, HTTPStatus.FORBIDDEN)
+                        return
+                    if path.endswith("/refresh"):
+                        accepted = app.codex_quota.refresh()
+                        self._send_json({"ok": accepted}, HTTPStatus.ACCEPTED if accepted else HTTPStatus.CONFLICT)
+                        return
+                    if type(body.get("enabled")) is not bool:
+                        raise ValueError("enabled must be a boolean")
+                    app.configure(patch={"collectors": {"codex_quota": {"enabled": body["enabled"]}}})
+                    self._send_json({"ok": True, "enabled": body["enabled"]})
+                    return
+                if path == "/api/config":
+                    if app.store.get_config().get("hub_switch"):
+                        body.pop("hub_switch",None)
+                        body.pop("executor_mode",None)
+                        body.pop("lane", None)
+                        if "roles" in body:
+                            if not isinstance(body["roles"],dict): raise ValueError("Invalid roles")
+                            for key in ("hub","executor"):
+                                if key in body["roles"]:
+                                    entry = body["roles"][key]
+                                    if not isinstance(entry,dict): raise ValueError("Invalid role")
+                                    entry.pop("provider",None)
+                                    entry.pop("model",None)
+                    elif "lane" in body and body["lane"] not in LANES:
+                        raise ValueError("Invalid lane")
+                    # Collector switches are managed by their localhost-only endpoints.
+                    if "collectors" in body:
+                        if not isinstance(body["collectors"], dict):
+                            raise ValueError("collectors must be an object")
+                        body["collectors"].pop("antigravity", None)
+                        body["collectors"].pop("codex_quota", None)
+                    self._send_json({"ok": True, "config": app.configure(patch=body)})
+                    return
+                if path == "/api/quotas":
+                    updated = app.store.set_quota(
+                        role=str(body.get("role", "")),
+                        remaining_pct=body.get("remaining_pct"),
+                        burn_rate_pct_per_h=body.get("burn_rate_pct_per_h"),
+                        window_label=str(body.get("window_label", "5h window")),
+                        source=str(body.get("source", "api")),
+                        eta_minutes=body.get("eta_minutes"),
+                        resets_at=body.get("resets_at"),
+                    )
+                    self._send_json({"ok": True, "quota": updated})
+                    return
+                if path == "/api/tasks":
+                    task = app.store.create_task(
+                        title=str(body.get("title", "")),
+                        owner=str(body.get("owner", "hub")),
+                        project=str(body.get("project", "default")),
+                        notes=str(body.get("notes", "")),
+                        track=str(body.get("track", "track2")),
+                        status=str(body.get("status", "in_progress")),
+                        stage=body.get("stage"),
+                        progress=body.get("progress"),
+                    )
+                    self._send_json({"ok": True, "task": task}, HTTPStatus.CREATED)
+                    return
+                if path == "/api/tasks/update":
+                    task = app.store.update_task(
+                        str(body.get("task_id", "")),
+                        status=body.get("status"),
+                        owner=body.get("owner"),
+                        stage=body.get("stage"),
+                        progress=body.get("progress"),
+                        notes=body.get("notes"),
+                        rework_count=body.get("rework_count"),
+                        receipt_verified=body.get("receipt_verified"),
+                    )
+                    self._send_json({"ok": True, "task": task})
+                    return
+                if path == "/api/decisions":
+                    dec = app.store.create_decision(
+                        question=str(body.get("question", "")),
+                        options=list(body.get("options", [])),
+                        task_id=body.get("task_id"),
+                        recommended=body.get("recommended"),
+                    )
+                    self._send_json({"ok": True, "decision": dec}, HTTPStatus.CREATED)
+                    return
+                if path == "/api/decisions/resolve":
+                    dec = app.store.resolve_decision(
+                        str(body.get("decision_id", "")),
+                        str(body.get("chosen", "")),
+                    )
+                    self._send_json({"ok": True, "decision": dec})
+                    return
+                if path == "/api/sessions":
+                    sess = app.store.upsert_session(
+                        session_id=str(body.get("session_id", "")),
+                        role=str(body.get("role", "executor")),
+                        label=str(body.get("label", "")),
+                        status=str(body.get("status", "running")),
+                        task_id=body.get("task_id"),
+                    )
+                    self._send_json({"ok": True, "session": sess})
+                    return
+                if path == "/api/dispatches":
+                    ev = app.store.record_dispatch(
+                        source=str(body.get("source", "hub")),
+                        target=str(body.get("target", "executor")),
+                        summary=str(body.get("summary", "")),
+                        kind=str(body.get("kind", "dispatch")),
+                        status=str(body.get("status", "active")),
+                        task_id=body.get("task_id"),
+                        receipt_hash=body.get("receipt_hash"),
+                    )
+                    self._send_json({"ok": True, "event": ev}, HTTPStatus.CREATED)
+                    return
+                if path == "/api/gates/reserve":
+                    res = reserve_advisor_gate(
+                        app.store,
+                        event_id=str(body.get("event_id", "")),
+                        gate=str(body.get("gate", "")),
+                        reason=str(body.get("reason", "")),
+                        override=bool(body.get("override", False)),
+                    )
+                    status = HTTPStatus.OK if res.get("allowed") else HTTPStatus.CONFLICT
+                    self._send_json(res, status)
+                    return
+                if path == "/api/tokens":
+                    row = app.store.record_token_day(
+                        date_str=str(body.get("date", "")),
+                        hub=int(body.get("hub", 0)),
+                        executor=int(body.get("executor", 0)),
+                        advisor=int(body.get("advisor", 0)),
+                    )
+                    self._send_json({"ok": True, "row": row})
+                    return
+            except (ValueError, KeyError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            self._send_json({"error": "not_found", "path": path}, HTTPStatus.NOT_FOUND)
+
+    return Handler
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    data_dir: Path | None = None,
+    demo_mode: bool = False,
+    read_only_lan: bool = False,
+) -> None:
+    _configure_console_utf8()
+    resolved = resolve_data_dir(data_dir)
+    app = TriBodyApp(
+        resolved,
+        demo_mode=demo_mode,
+        listen_host=host,
+        listen_port=port,
+        read_only_lan=read_only_lan,
+    )
+    server = TriBodyHTTPServer((host, port), make_handler(app))
+    mode_tag = "DEMO" if demo_mode else "LIVE"
+    lan_note = " · LAN READ-ONLY" if (host in ("0.0.0.0", "::") and read_only_lan) else (" · LAN" if host in ("0.0.0.0", "::") else "")
+    print(f"TriBody Cockpit [{mode_tag}{lan_note}] listening on http://{host}:{port}")
+    print(f"  Full Cockpit : http://127.0.0.1:{port}/")
+    print(f"  3D Orbit HUD : http://127.0.0.1:{port}/orbit")
+    print(f"  Mini Widget  : http://127.0.0.1:{port}/widget")
+    if host in ("0.0.0.0", "::"):
+        for ip in discover_lan_ips():
+            print(f"  iPad / LAN   : http://{ip}:{port}/   (3D Orbit: http://{ip}:{port}/orbit)")
+    print(f"  Workspace    : {resolved}")
+    try:
+        app.configure()
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down TriBody Cockpit.")
+    finally:
+        app.close()
+        server.server_close()

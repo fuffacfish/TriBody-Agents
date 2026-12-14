@@ -1,0 +1,113 @@
+name: Desktop VM verification
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            python: "3.11"
+          - os: windows-2025
+            python: "3.13"
+          - os: macos-latest
+            python: "3.13"
+          - os: ubuntu-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Initialize through documented entry point
+        run: |
+          $env:TRIBODY_PYTHON = (Get-Command python).Source
+          if ($IsWindows) { & ./scripts/setup.ps1 } else { & bash scripts/setup.sh }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows CMD setup entry point
+        if: runner.os == 'Windows'
+        run: |
+          $env:TRIBODY_NO_PAUSE = "1"
+          $env:TRIBODY_PYTHON = (Get-Command python).Source
+          cmd /c scripts\setup.cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Chinese CLI without PYTHONUTF8
+        run: |
+          Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
+          $env:TRIBODY_HOME = Join-Path $env:RUNNER_TEMP "三体中文 workspace"
+          python -m tribody init
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tribody status --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run unit tests, onboarding smoke, privacy audit & JS syntax checks
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_setup.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/privacy_audit.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem web/*.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Verify Windows process and filesystem E2E
+        if: runner.os == 'Windows'
+        run: |
+          python scripts/verify_windows_e2e.py --report artifacts/windows-e2e-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify clean ZIP archive installation
+        run: |
+          python scripts/verify_release_install.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify real browser rendering (desktop + narrow viewport)
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          python scripts/verify_browser.py 2>&1 | Tee-Object -FilePath artifacts/browser-report.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload desktop verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}-py${{ matrix.python }}
+          path: artifacts/
+          if-no-files-found: warn

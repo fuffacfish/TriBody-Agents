@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="三体监工台">
+  <meta name="theme-color" content="#041017">
+  <title>TriBody — 三体 Agent 监工台</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-512.png">
+  <link rel="stylesheet" href="/styles.css?v=quota-v3">
+  <script src="/i18n.js?v=quota-v3" defer></script>
+  <script src="/codex-quota.js?v=quota-v3" defer></script>
+  <script src="/orbit.js?v=quota-v3" defer></script>
+  <script src="/cockpit.js?v=quota-v3" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <img src="/favicon.svg" alt="TriBody icon" class="brand-icon">
+        <div class="wordmark" data-i18n-title="brandSub">
+          <span data-i18n="brand">TriBody</span>
+        </div>
+        <span id="statusPill" class="status-pill" data-mode="live">
+          <i class="status-dot"></i>
+          <span id="statusText" data-i18n="statusConnecting">Connecting…</span>
+        </span>
+        <span id="readOnlyPill" class="routing-badge" hidden data-i18n="readOnlyBadge">Read-Only LAN</span>
+      </div>
+
+      <div class="top-actions">
+        <!-- Zero-permission Web-App Menu-Bar Dropdown -->
+        <div class="menubar-wrap">
+          <button type="button" id="menuBarBtn" class="menubar-pill" aria-expanded="false" aria-controls="menuBarPopover" title="Menu-bar quick HUD (M)">
+            <span id="menuBarSummary" class="menubar-mini-dots"></span>
+            <span class="menubar-caret">▾</span>
+          </button>
+          <section id="menuBarPopover" class="menubar-popover" hidden aria-label="Menu-bar HUD">
+            <div class="menubar-popover-head">
+              <strong id="popoverStatus"></strong>
+              <time id="popoverUpdated"></time>
+            </div>
+            <div id="popoverRings" class="popover-rings"></div>
+            <div id="popoverDecision" class="popover-section" hidden></div>
+            <div id="popoverTasks" class="popover-section"></div>
+            <div class="menubar-popover-foot">
+              <a class="nav-link" href="/orbit" target="_blank" rel="noopener" data-i18n="popoverOpenFull">Open 3D Orbit ↗</a>
+              <a class="nav-link" href="/widget" target="_blank" rel="noopener" data-i18n="popoverPopout">Pop-out HUD ↗</a>
+              <button type="button" id="popoverCalibrate" data-i18n="calibrateBtn">Calibrate</button>
+              <button type="button" id="popoverRefresh" data-i18n="btnRefresh">Refresh</button>
+            </div>
+          </section>
+        </div>
+
+        <button type="button" id="cmdBtn" data-i18n="btnCmd" title="Command palette">Ctrl+K</button>
+        <button type="button" id="lanBtn" data-i18n="btnLan">iPad / LAN</button>
+        <button type="button" id="demoToggle" class="demo-toggle" aria-pressed="false" data-i18n="btnDemoOff">Live Mode</button>
+        <a class="nav-link" href="/orbit" target="_blank" rel="noopener" data-i18n="btnOrbitFull">3D Orbit ↗</a>
+        <div class="lang-switch" role="group" aria-label="语言 / Language">
+          <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+          <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <button type="button" id="themeBtn" data-i18n="btnTheme">Theme</button>
+        <button type="button" id="refreshBtn" data-i18n="btnRefresh">Refresh</button>
+        <button type="button" id="newTaskBtn" class="primary" data-i18n="btnNewTask">+ New Task</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="tabs" aria-label="Views">
+      <button type="button" data-tab="overview" aria-pressed="true" data-i18n="tabOverview">Cockpit</button>
+      <button type="button" data-tab="usage" aria-pressed="false" data-i18n="tabUsage">Usage</button>
+      <button type="button" data-tab="setup" aria-pressed="false" data-i18n="tabSetup">Setup &amp; Rules</button>
+    </nav>
+
+    <!-- OVERVIEW / COCKPIT TAB (Supervision-first, zero direct-chat clutter) -->
+    <section id="tab-overview">
+      <div id="hubPicker" class="hub-picker">
+        <strong id="hubTitle" data-i18n="hubLabel">主星</strong>
+        <div id="hubButtons" class="hub-buttons" role="group" aria-labelledby="hubTitle">
+          <button type="button" data-hub-provider="Codex" aria-pressed="false" disabled>Codex</button>
+          <button type="button" data-hub-provider="Gemini" aria-pressed="false" disabled>Gemini</button>
+        </div>
+        <small id="hubNote" role="status">正在连接监工台…</small>
+        <a id="hubLocalLink" class="nav-link" data-i18n="hubOpenLocal" target="_blank" rel="noopener" hidden>打开本机监工台</a>
+      </div>
+      <div class="hub-picker" id="execPicker">
+        <strong id="execTitle">执行星</strong>
+        <div class="hub-buttons" id="execButtons" role="group" aria-labelledby="execTitle">
+          <button type="button" data-exec="Codex" disabled>Codex</button>
+          <button type="button" data-exec="Gemini" disabled>Gemini</button>
+          <button type="button" data-exec="Auto" disabled>自动选择</button>
+        </div>
+        <small id="execNote" role="status"></small>
+      </div>
+      <div id="routingBanner" class="routing-banner">
+        <span id="routingText"></span>
+        <div class="routing-actions">
+          <details id="lanePicker" class="lane-picker">
+            <summary><span id="laneLabel">通道：自动</span> <span id="laneWarning" hidden></span></summary>
+            <div class="lane-options" role="group" aria-labelledby="laneLabel">
+              <button type="button" data-lane="auto" disabled>自动</button>
+              <button type="button" data-lane="quick" disabled>快修</button>
+              <button type="button" data-lane="task" disabled>派单</button>
+              <button type="button" data-lane="release" disabled>封版</button>
+            </div>
+          </details>
+          <button type="button" id="routingDetails" class="ghost" data-i18n="routingDetails" aria-controls="tab-setup">Details ›</button>
+        </div>
+      </div>
+
+      <div id="agySync" class="agy-sync" hidden>
+        <strong id="agyLabel">Antigravity</strong>
+        <span id="agyStatus" role="status"></span>
+        <details id="syncSettings" hidden>
+          <summary data-i18n="syncSettings">Sync settings</summary>
+          <div class="sync-actions">
+            <button id="agyToggle" type="button" aria-describedby="agyStatus" hidden></button>
+            <button id="codexToggle" type="button" hidden></button>
+          </div>
+        </details>
+      </div>
+
+      <section id="quotaGrid" class="quota-grid" aria-label="Quotas"></section>
+
+      <div id="orbitMount"></div>
+
+      <div class="cockpit-grid">
+        <div>
+          <section class="panel decisions-panel" id="decisionsPanel" data-pending="false">
+            <div class="panel-head" id="decisionsHeader" hidden>
+              <h2 data-i18n="decisionsHeading">Pending Decisions</h2>
+            </div>
+            <div id="decisionsList"><span class="decision-empty" data-i18n="decisionsEmpty">✓ No pending decisions</span></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 data-i18n="tasksHeading">Active &amp; Dispatched Tasks</h2>
+              <span id="taskCount" class="empty-note"></span>
+            </div>
+            <div class="filter-row">
+              <div id="statusFilters" class="chip-group"></div>
+              <div id="roleFilters" class="chip-group"></div>
+              <input id="taskSearch" class="search-input" type="search" data-i18n-ph="filterPlaceholder" placeholder="Filter tasks (/)…">
+            </div>
+            <div id="tasksList"></div>
+          </section>
+        </div>
+
+        <aside>
+          <section class="panel">
+            <div class="panel-head">
+              <h2 data-i18n="dispatchesHeading">Dispatch &amp; Receipt Feed</h2>
+            </div>
+            <ul id="dispatchesFeed" class="feed-list"></ul>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 data-i18n="gatesHeading">Advisor Gate Ledger</h2>
+              <span id="gatesBudget" class="routing-badge"></span>
+            </div>
+            <ul id="gatesFeed" class="feed-list"></ul>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- USAGE ANALYTICS TAB -->
+    <section id="tab-usage" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="usageHeading">Token Consumption Analytics</h2>
+          <div id="usageRangeGroup" class="chip-group">
+            <button type="button" data-days="7" aria-pressed="true" data-i18n="days7">7d</button>
+            <button type="button" data-days="14" aria-pressed="false" data-i18n="days14">14d</button>
+            <button type="button" data-days="30" aria-pressed="false" data-i18n="days30">30d</button>
+          </div>
+        </div>
+        <div id="usageEmpty" class="empty-note" hidden data-i18n="usageEmpty"></div>
+        <div id="usageCharts" class="charts-grid">
+          <div class="donut-wrap" id="donutWrap"></div>
+          <div class="bars-wrap" id="barsWrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETUP & RULES TAB -->
+    <section id="tab-setup" hidden>
+      <div class="panel" id="routingPolicy" hidden>
+        <div class="panel-head">
+          <h2 id="routingHeading" tabindex="-1" data-i18n="routingHeading">Routing policy</h2>
+        </div>
+        <p id="routingSummary" class="empty-note"></p>
+        <p id="routingRecent" class="empty-note"></p>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="setupHeading">Interview-First Agent Onboarding</h2>
+          <button type="button" id="copyPromptBtn" class="primary" data-i18n="copyPrompt">Copy Starter Prompt</button>
+        </div>
+        <p class="empty-note" data-i18n="setupLead"></p>
+        <textarea id="starterPromptBox" class="prompt-box" readonly></textarea>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="rolesHeading">Customize Your Three Bodies</h2>
+          <button type="button" id="saveRolesBtn" class="primary" data-i18n="saveRoles">Save Role Config</button>
+        </div>
+        <p class="empty-note" data-i18n="rolesLead"></p>
+        <form id="rolesForm" class="roles-form-grid"></form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="pwaHeading">Install as Zero-Permission Web App</h2>
+        </div>
+        <p class="empty-note" data-i18n="pwaLead"></p>
+      </div>
+    </section>
+  </div>
+
+  <!-- New Task Modal -->
+  <dialog id="newTaskDialog">
+    <h2 data-i18n="modalNewTask">Create Task</h2>
+    <form id="newTaskForm">
+      <label><span data-i18n="fieldTitle">Goal</span>
+        <input name="title" required data-i18n-ph="fieldTitlePh" placeholder="One clear, single-axis outcome">
+      </label>
+      <label><span data-i18n="fieldProject">Project</span>
+        <input name="project" value="default">
+      </label>
+      <label><span data-i18n="fieldOwner">Assigned Role</span>
+        <select name="owner">
+          <option value="hub">Hub</option>
+          <option value="executor" selected>Executor</option>
+          <option value="advisor">Advisor</option>
+        </select>
+      </label>
+      <label><span data-i18n="fieldTrack">Routing Track</span>
+        <select name="track">
+          <option value="track0">Track 0 (Direct)</option>
+          <option value="track1">Track 1 (Compress)</option>
+          <option value="track2" selected>Track 2 (Heavy Execute)</option>
+          <option value="gate">Advisor Gate</option>
+        </select>
+      </label>
+      <label><span data-i18n="fieldStage">Stage</span>
+        <select name="stage">
+          <option value="intake">Intake</option>
+          <option value="plan">Plan</option>
+          <option value="execute" selected>Execute</option>
+          <option value="review">Verify</option>
+        </select>
+      </label>
+      <label><span data-i18n="fieldNotes">Notes &amp; Verification Criteria</span>
+        <textarea name="notes" rows="3" data-i18n-ph="fieldNotesPh"></textarea>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" data-close-modal data-i18n="btnCancel">Cancel</button>
+        <button type="submit" class="primary" data-i18n="btnSubmit">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Quota Calibration Modal -->
+  <dialog id="quotaDialog">
+    <h2 data-i18n="modalQuota">Calibrate Role Quota</h2>
+    <form id="quotaForm">
+      <label><span data-i18n="fieldRole">Role</span>
+        <select name="role">
+          <option value="hub">Hub</option>
+          <option value="executor">Executor</option>
+          <option value="advisor">Advisor</option>
+        </select>
+      </label>
+      <label><span data-i18n="fieldRemaining">Remaining (%)</span>
+        <input name="remaining_pct" type="number" min="0" max="100" step="0.1" required placeholder="0 - 100">
+      </label>
+      <label><span data-i18n="fieldBurn">Burn rate (% / hour, optional)</span>
+        <input name="burn_rate_pct_per_h" type="number" min="0" max="100" step="0.1" placeholder="e.g. 5.5">
+      </label>
+      <label><span data-i18n="fieldWindow">Window label</span>
+        <input name="window_label" value="5h window">
+      </label>
+      <label><span data-i18n="fieldResetsAt">Next reset time (optional)</span>
+        <input name="resets_at" type="datetime-local">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" data-close-modal data-i18n="btnCancel">Cancel</button>
+        <button type="submit" class="primary" data-i18n="btnSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- iPad & LAN Supervision Modal -->
+  <dialog id="lanDialog">
+    <h2 data-i18n="lanModalTitle">iPad &amp; LAN Supervision</h2>
+    <p class="empty-note" data-i18n="lanModalDesc"></p>
+    <div id="lanBody"></div>
+    <div class="dialog-actions">
+      <button type="button" data-close-modal data-i18n="btnClose">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Task Detail Modal -->
+  <dialog id="taskDetailDialog">
+    <h2 id="detailHeading" data-i18n="detailTitle">Task Details &amp; Timeline</h2>
+    <div id="taskDetailBody"></div>
+    <div class="dialog-actions">
+      <button type="button" id="copyBriefBtn" data-i18n="detailCopyBrief">Copy Brief</button>
+      <button type="button" data-close-modal data-i18n="btnClose">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Command Palette -->
+  <dialog id="cmdDialog" aria-label="Command palette">
+    <input id="cmdQuery" type="search" data-i18n-ph="cmdPlaceholder" placeholder="Search tasks or type > for actions…" autocomplete="off">
+    <div id="cmdResults" class="cmd-results"></div>
+    <div class="dialog-actions">
+      <button type="button" data-close-modal data-i18n="btnClose">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Shortcuts Help (?) -->
+  <dialog id="helpDialog">
+    <h2 data-i18n="shortcutsTitle">Keyboard Shortcuts</h2>
+    <p class="empty-note"><code>1 / 2 / 3</code> Tabs · <code>M</code> Menu-Bar HUD · <code data-i18n="btnCmd">Ctrl+K</code> Command Palette</p>
+    <p class="empty-note"><code>R</code> Refresh · <code>D</code> Demo Mode · <code>T</code> Theme · <code>N</code> New Task · <code>/</code> Filter</p>
+    <div class="dialog-actions">
+      <button type="button" data-close-modal data-i18n="btnClose">Close</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
