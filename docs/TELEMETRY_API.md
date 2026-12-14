@@ -72,7 +72,7 @@ Supported event objects (single JSON object or JSON array):
 - `POST /api/dispatches` — Light up a directed **Light-Stream Arc** between two planets (`dispatch`, `receipt`, `consult`).
 - `POST /api/tasks` / `POST /api/tasks/update` — Create or update tasks (`status`, `stage`, `progress`, `rework_count`, `receipt_verified`).
 - `POST /api/decisions` / `POST /api/decisions/resolve` — Queue or resolve human-in-the-loop choices.
-- `POST /api/gates/reserve` — Idempotently reserve an Advisor gate slot (`event_id`, `gate`, `reason`).
+- `POST /api/gates/reserve` — Record an Advisor gate (`event_id`, `gate`, `reason`). Duplicate event IDs return HTTP 409.
 - `POST /api/tokens` — Push daily token totals (`date`, `hub`, `executor`, `advisor`).
 - `POST /api/demo/toggle` — Switch between synthetic Demo Mode and clean Live Mode (`{"enabled": true}`).
 
@@ -94,7 +94,7 @@ python3 -m tribody dispatch --exec codex --run --wait --workspace . --verify-cmd
 python3 -m tribody collect --once --enable
 python3 -m tribody collect --watch --enable --interval 15
 
-# Reserve an Advisor gate slot (add --override for explicit critical-project consultations)
+# Record a user-authorized critical-project consultation with override=true
 python3 -m tribody gate --event-id gate-001 --gate major_plan_fork --reason "Critical architecture review" --override
 
 # Update observed quota (with optional reset timestamp)
@@ -106,7 +106,7 @@ python3 -m tribody session S-01 --role executor --label "Run test suite" --statu
 # Emit a light-stream dispatch arc from Hub -> Executor
 python3 -m tribody dispatch --from hub --to executor --kind dispatch "Build CSV exporter"
 
-# Reserve an Advisor gate slot
+# Record a user-authorized Advisor consultation
 python3 -m tribody gate --event-id gate-001 --gate visual_or_tone --reason "Approve color contrast"
 
 # Create & verify a deterministic SHA-256 work receipt

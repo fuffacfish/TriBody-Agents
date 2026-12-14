@@ -164,7 +164,7 @@ class TriBodyApp:
             auto_sessions = self.monitor.sessions(agy) if not self.demo_mode else []
             if self.demo_mode and agy["enabled"]:
                 agy["activity_status"] = "off"
-            gates = self.store.get_gates(limit=100)
+            gates = self.store.get_gates(limit=None)
             routing = evaluate_routing(quotas, gates, config)
             snap = {
                 "is_demo": False,
@@ -583,7 +583,7 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/gates/reserve":
                     res = reserve_advisor_gate(
                         app.store,
-                        event_id=str(body.get("event_id", "")),
+                        event_id=str(body["event_id"]) if body.get("event_id") is not None else "",
                         gate=str(body.get("gate", "")),
                         reason=str(body.get("reason", "")),
                         override=bool(body.get("override", False)),

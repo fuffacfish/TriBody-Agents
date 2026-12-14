@@ -51,7 +51,7 @@ class TriBodyCoreTests(unittest.TestCase):
         }
         r = evaluate_routing(q, [], self.config, now=now)
         self.assertEqual(r["tier"], "standard_3track")
-        self.assertEqual(r["gate_budget"]["limit"], 3)
+        self.assertIsNone(r["gate_budget"]["limit"])
 
         q["executor"]["remaining_pct"] = 12.0
         r2 = evaluate_routing(q, [], self.config, now=now)
@@ -64,25 +64,38 @@ class TriBodyCoreTests(unittest.TestCase):
 
         q["advisor"]["remaining_pct"] = 22.0
         r4 = evaluate_routing(q, [], self.config, now=now)
-        self.assertEqual(r4["tier"], "hub_thin_breaker")
-        self.assertEqual(r4["gate_budget"]["limit"], 0)
+        self.assertEqual(r4["tier"], r3["tier"])
+        self.assertEqual(r4["summary_en"], r3["summary_en"])
+        self.assertEqual(r4["summary_zh"], r3["summary_zh"])
 
-    def test_advisor_gate_idempotency_and_cap(self) -> None:
-        self.store.set_quota("advisor", remaining_pct=85.0)
-        r1 = reserve_advisor_gate(self.store, "ev-1", "visual_or_tone", "Check dark theme")
-        self.assertTrue(r1["allowed"])
-        self.assertEqual(r1["budget"]["remaining"], 2)
+    def test_advisor_gate_unlimited_at_all_quota_levels(self) -> None:
+        recorded = []
+        for count, pct in enumerate((85, 85, 85, 10, None), start=1):
+            with self.subTest(count=count, pct=pct):
+                self.store.set_quota("advisor", remaining_pct=pct)
+                result = reserve_advisor_gate(self.store, f"ev-{count}", "visual_or_tone")
+                self.assertTrue(result["allowed"])
+                self.assertEqual(result["code"], "reserved")
+                recorded.append(result["record"])
+                self.assertEqual(result["budget"], {
+                    "mode": "unlimited", "limit": None, "remaining": None,
+                    "used": count, "window_hours": 5.0, "recent": recorded[::-1],
+                })
+        self.assertEqual(self.store.get_gates(), recorded)
 
-        dup = reserve_advisor_gate(self.store, "ev-1", "visual_or_tone")
-        self.assertFalse(dup["allowed"])
-        self.assertEqual(dup["code"], "duplicate_event_id")
-
-        self.assertTrue(reserve_advisor_gate(self.store, "ev-2", "major_plan_fork")["allowed"])
-        self.assertTrue(reserve_advisor_gate(self.store, "ev-3", "rework_arbitration")["allowed"])
-
-        r4 = reserve_advisor_gate(self.store, "ev-4", "visual_or_tone")
-        self.assertFalse(r4["allowed"])
-        self.assertEqual(r4["code"], "budget_exhausted")
+    def test_advisor_gate_validates_input_and_deduplicates_full_ledger(self) -> None:
+        for count in range(201):
+            self.store.append_gate({"event_id": f"ev-{count}"})
+        for event_id, gate, code in (
+            ("new", "invalid", "invalid_gate"),
+            ("   ", "visual_or_tone", "missing_event_id"),
+            (" ev-0 ", "major_plan_fork", "duplicate_event_id"),
+        ):
+            with self.subTest(code=code):
+                result = reserve_advisor_gate(self.store, event_id, gate, override=True)
+                self.assertFalse(result["allowed"])
+                self.assertEqual(result["code"], code)
+        self.assertEqual(len(self.store.get_gates(limit=None)), 201)
 
     def test_orbit_projection_includes_satellites_links_and_resets(self) -> None:
         snap = build_demo_snapshot(self.config)
@@ -231,29 +244,22 @@ if (-not $failed) { throw "Empty stubs must fail" }
         q = {
             "hub": {"remaining_pct": 75.0, "synced_at": iso},
             "executor": {"remaining_pct": 65.0, "synced_at": iso},
-            "advisor": {"remaining_pct": 15.0, "synced_at": iso},  # below 30% breaker
+            "advisor": {"remaining_pct": 15.0, "synced_at": iso},
         }
-        # Normal task: circuit breaker holds, no forced consult
+        # Normal routing does not request a consultation.
         r_norm = evaluate_routing(q, [], self.config, now=now, priority="normal")
         self.assertFalse(r_norm["must_consult"])
         self.assertFalse(r_norm["override"])
         self.assertIsNone(r_norm["consult_target"])
 
-        # Critical priority: forces Advisor consultation with override=True
+        # Legacy routing flags the review and still requires user authorization.
         r_crit = evaluate_routing(q, [], self.config, now=now, priority="critical")
         self.assertTrue(r_crit["must_consult"])
         self.assertTrue(r_crit["override"])
         self.assertEqual(r_crit["consult_target"], "advisor")
         self.assertEqual(r_crit["required_gate"], "major_plan_fork")
 
-        # Gate reservation: blocked normally under breaker, allowed with override=True and logged transparently
-        self.store.set_quota("advisor", remaining_pct=15.0)
-        blocked = reserve_advisor_gate(self.store, "ev-brk-1", "major_plan_fork", "Normal attempt")
-        self.assertFalse(blocked["allowed"])
-        allowed = reserve_advisor_gate(self.store, "ev-brk-2", "major_plan_fork", "Critical project", override=True)
-        self.assertTrue(allowed["allowed"])
-        self.assertTrue(allowed["override"])
-        self.assertTrue(allowed["record"]["override"])
+        self.assertTrue(r_crit["dispatch_policy"]["advisor_requires_user_authorization"])
 
     def test_executor_dry_run_real_fake_codex_and_missing_binary(self) -> None:
         import os

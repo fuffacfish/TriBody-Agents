@@ -119,7 +119,7 @@ Running multiple AI models side by side usually creates two headaches: burning s
 - **Installable PWA**: use macOS Safari *Add to Dock*, Chrome/Edge *Install App*, or iPad Safari *Add to Home Screen* to run TriBody in its own standalone window.
 - **Configurable Real Executor Runner (`dispatch --exec`)**: Ships a configurable command template (default `codex exec`; dry-run by default, add `--run --wait --verify-cmd` to execute without `shell=True` or credential forwarding), driving `queued → running → done_unverified → verified`, automatic SHA-256 verification, and live orbit handoff arcs.
 - **Opt-In Metadata-Only Session Collector (`collect --once / --watch`)**: Off by default; when explicitly enabled, reads only file counts and `mtime` from `~/.codex/sessions` (**never reads transcripts, never exposes local paths, never fabricates quotas**) so live planets naturally orbit real active satellites.
-- **Critical-Project Advisor Override**: For high-stakes projects you care deeply about, use `--priority critical`, `routing.must_consult_projects`, and `gate --override` so budget-saving rules never over-optimize away Advisor review (logged transparently with `override=true`).
+- **Advisor Consultation**: Critical routing can suggest a review. Get explicit user authorization before consulting Claude and record the consultation with `tribody gate`. Authorized consultations have no call or quota cap.
 
 ---
 

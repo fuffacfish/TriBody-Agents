@@ -117,7 +117,7 @@
 - **PWA 桌面/平板化**：支持 Mac Safari「添加到程序坞」、Chrome/Edge「安装应用」与 iPad Safari「添加到主屏幕」，获得独立应用窗口体验。
 - **真实派单执行器（`dispatch --exec`）**：内置可配置命令模板（默认 `codex exec`，默认仅打印干跑、加 `--run --wait --verify-cmd` 真实调度，不走 shell、不转发凭据），完整驱动 `queued → running → done_unverified → verified` 状态链并自动做 SHA-256 验真、点亮星盘派单/回执光流。
 - **可选只读本机会话采集（`collect --once / --watch`）**：默认关闭，显式开启后仅统计标准 `~/.codex/sessions` 的活跃文件数量与修改时间（**不读对话正文、不读凭据、对外零路径泄露、不编造额度**），让实盘星盘自然长出活跃卫星。
-- **重要项目「防省过头」直请顾问开关**：针对你在意的重点项目，可通过 `python3 -m tribody status --priority critical`、`routing.must_consult_projects` 与 `gate --override` 强制请顾问把关，并在 5h 账本透明记录 `override=true`。
+- **顾问咨询**：关键项目路由可建议咨询。获得用户明确授权后方可咨询 Claude，并通过 `tribody gate` 登记。已授权咨询无次数和额度百分比限制。
 
 ---
 

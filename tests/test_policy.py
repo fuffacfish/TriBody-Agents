@@ -7,17 +7,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tribody.config import update_config
 from tribody.routing import evaluate_routing, reserve_advisor_gate
 from tribody.server import scheduler_recent
 from tribody.store import TriBodyStore
 
 
 class PolicyTests(unittest.TestCase):
-    def test_hub_switch_disables_forced_advisor_and_override(self) -> None:
+    def test_hub_switch_requires_authorization_and_records_override(self) -> None:
         now = dt.datetime.now(dt.timezone.utc)
         stamp = now.isoformat()
         quotas = {name: {"remaining_pct": pct, "synced_at": stamp}
-                  for name, pct in (("hub", 20), ("executor", 70), ("advisor", 15))}
+                  for name, pct in (("hub", 20), ("executor", 70), ("advisor", 10))}
         config = {"hub_switch": {"gemini_model": "Gemini 4 Neon"},
                   "routing": {"must_consult_projects": ["critical-work"]}}
         result = evaluate_routing(quotas, [], config, now=now,
@@ -26,24 +27,30 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(result["override"])
         self.assertIsNone(result["consult_target"])
         self.assertEqual(result["recommended_hub"], "hub")
-        self.assertEqual(result["gate_budget"]["mode"], "circuit_breaker")
+        self.assertEqual(result["tier"], "hub_thin")
+        self.assertEqual(result["gate_budget"]["mode"], "unlimited")
+        self.assertIn("无次数与额度限制", result["summary_zh"])
         self.assertIn("不会自动调用", result["summary_zh"])
         self.assertIn("simple/normal/complex/expert", result["summary_en"])
         self.assertTrue(result["dispatch_policy"]["advisor_requires_user_authorization"])
+        self.assertIsNone(result["dispatch_policy"]["advisor_summary_below_pct"])
+        self.assertIsNone(result["dispatch_policy"]["advisor_breaker_below_pct"])
         with tempfile.TemporaryDirectory() as tmp:
             store = TriBodyStore(Path(tmp))
-            store.set_quota("advisor", remaining_pct=15)
-            # Store config is independent of evaluate_routing's in-memory config.
-            from tribody.config import update_config
             update_config(Path(tmp), config)
-            denied = reserve_advisor_gate(store, "event-1", "major_plan_fork", override=True)
-            self.assertEqual(denied["code"], "override_disabled")
-            self.assertEqual(store.get_gates(), [])
+            store.set_quota("advisor", remaining_pct=10)
+            recorded = reserve_advisor_gate(store, "event-1", "major_plan_fork", override=True)
+            self.assertTrue(recorded["allowed"])
+            self.assertEqual(recorded["code"], "reserved_override")
+            self.assertTrue(recorded["record"]["override"])
+            self.assertEqual(store.get_gates(), [recorded["record"]])
 
     def test_legacy_override_remains_compatible(self) -> None:
         result = evaluate_routing({}, [], {}, priority="critical")
         self.assertTrue(result["must_consult"])
         self.assertTrue(result["override"])
+        self.assertTrue(result["dispatch_policy"]["advisor_requires_user_authorization"])
+        self.assertIn("ask the user to authorize", result["summary_en"])
 
     def test_scheduler_history_whitelist_and_unknown_estimate(self) -> None:
         rows = [

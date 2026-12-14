@@ -172,11 +172,11 @@ def main(argv: list[str] | None = None) -> int:
     p_sess.add_argument("--status", choices=("running", "idle", "done"), default="running")
     p_sess.add_argument("--task-id", default=None)
 
-    p_gate = sub.add_parser("gate", help="Reserve a scarce Advisor gate slot")
+    p_gate = sub.add_parser("gate", help="Record an Advisor consultation gate")
     p_gate.add_argument("--event-id", required=True)
     p_gate.add_argument("--gate", required=True)
     p_gate.add_argument("--reason", default="")
-    p_gate.add_argument("--override", action="store_true", help="Critical-project override (bypasses auto-saver cap, still recorded in 5h ledger)")
+    p_gate.add_argument("--override", action="store_true", help="Record the consultation with override=true")
 
     p_ver = sub.add_parser("verify", help="Create or verify deterministic SHA-256 receipts")
     ver_sub = p_ver.add_subparsers(dest="ver_cmd", required=True)
@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         quotas = store.get_quotas()
         routing = evaluate_routing(
             quotas,
-            store.get_gates(limit=100),
+            store.get_gates(limit=None),
             config,
             priority=args.priority,
             project=args.project,

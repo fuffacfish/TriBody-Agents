@@ -383,13 +383,23 @@ class TriBodyStore:
             rows.reverse()
             return rows
 
-    def get_gates(self, limit: int = 50) -> list[dict[str, Any]]:
+    def get_gates(self, limit: int | None = 50) -> list[dict[str, Any]]:
         with _LOCK:
             return _read_jsonl(self.gates_path, limit=limit)
 
     def append_gate(self, record: dict[str, Any]) -> None:
         with _LOCK:
             _append_jsonl(self.gates_path, record)
+
+    def append_gate_once(self, record: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """Append a new event and return the ledger, or None for a duplicate."""
+        with _LOCK:
+            records = self.get_gates(limit=None)
+            if any(row.get("event_id") == record["event_id"] for row in records):
+                return None
+            self.append_gate(record)
+            records.append(record)
+            return records
 
     def get_tokens(self, days: int = 7) -> dict[str, Any]:
         with _LOCK:

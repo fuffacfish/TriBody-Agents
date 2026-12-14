@@ -124,18 +124,14 @@
       standard_3track: 'routingStandard', adaptive: 'routingAdaptive',
       executor_recovery: 'routingRecovery', advisor_thin_hub: 'routingLean',
       hub_thin: 'routingLean', unknown_conservative: 'routingConservative',
-      hub_thin_breaker: 'routingBreaker', quota_confirmation: 'routingConfirm',
+      quota_confirmation: 'routingConfirm',
     }[tier];
-    const breaker = budget?.mode === 'circuit_breaker';
-    const advisor = state.orbit?.nodes?.find(node => node.id === 'advisor');
-    const advisorLow = Number.isFinite(advisor?.remaining_pct) &&
-      advisor.remaining_pct < routing.dispatch_policy?.advisor_summary_below_pct;
-    $('routingBanner').dataset.warning = String(breaker || advisorLow ||
-      ['executor_recovery', 'advisor_thin_hub', 'hub_thin', 'hub_thin_breaker', 'quota_confirmation'].includes(tier) ||
-      ['low', 'critical'].includes(preview?.warning) || budget?.remaining === 0);
+    $('routingBanner').dataset.warning = String(
+      ['executor_recovery', 'advisor_thin_hub', 'hub_thin', 'quota_confirmation'].includes(tier) ||
+      ['low', 'critical'].includes(preview?.warning));
     $('routingText').textContent = t('routingLine')
-      .replace('{tier}', breaker ? t('routingBreaker') : tierKey ? t(tierKey) : tier.replace(/_/g, ' '))
-      .replace('{remaining}', budget?.remaining ?? '—').replace('{limit}', budget?.limit ?? '—');
+      .replace('{tier}', tierKey ? t(tierKey) : tier.replace(/_/g, ' '))
+      .replace('{used}', budget?.used ?? 0);
     $('routingDetails').title = summary;
     $('routingPolicy').hidden = false;
     $('routingSummary').textContent = summary;
@@ -691,8 +687,8 @@
       }
     }
 
-    const budget = state?.routing?.gate_budget || { remaining: 0, limit: 3 };
-    $('gatesBudget').textContent = `${t('gatesBudget')}: ${budget.remaining}/${budget.limit}`;
+    const budget = state?.routing?.gate_budget;
+    $('gatesBudget').textContent = t('gatesBudget').replace('{used}', budget?.used ?? 0);
     const gates = state?.gates || [];
     $('gatesFeed').innerHTML = gates.length
       ? gates.slice(0, 8).map(g => `

@@ -112,7 +112,7 @@ class AutoSyncTests(unittest.TestCase):
         self.assertTrue(returned.wait(2))
         self.assertFalse(self.cache.exists())
 
-    def test_overlay_drives_routing_and_gate_and_preserves_manual_ledger(self):
+    def test_overlay_reports_quota_without_blocking_gate_or_overwriting_manual_quota(self):
         self.app.store.set_quota("hub", 88)
         self.app.store.set_quota("advisor", 75)
         update_config(self.home, ON)
@@ -120,9 +120,10 @@ class AutoSyncTests(unittest.TestCase):
         self.app.store.set_quota("executor", 60)
         snap = self.app.snapshot()
         self.assertEqual([n["remaining_pct"] for n in snap["orbit"]["nodes"]], [42, 60, 0])
-        self.assertEqual(snap["routing"]["gate_budget"]["mode"], "circuit_breaker")
-        self.assertEqual(reserve_advisor_gate(self.app.store, "event", "major_plan_fork")["code"],
-                         "advisor_circuit_breaker")
+        self.assertEqual(snap["routing"]["gate_budget"]["mode"], "unlimited")
+        result = reserve_advisor_gate(self.app.store, "event", "major_plan_fork")
+        self.assertTrue(result["allowed"])
+        self.assertEqual(self.app.store.get_gates(), [result["record"]])
         update_config(self.home, OFF)
         self.assertEqual([n["remaining_pct"] for n in self.app.snapshot()["orbit"]["nodes"]], [88, 60, 75])
 
@@ -136,7 +137,7 @@ class AutoSyncTests(unittest.TestCase):
             snap = self.app.snapshot()
             self.assertEqual(snap["antigravity"]["quota_status"], "partial")
             self.assertIsNone(snap["quotas"]["advisor"]["remaining_pct"])
-            self.assertEqual(snap["routing"]["gate_budget"]["mode"], "unknown_quota")
+            self.assertEqual(snap["routing"]["gate_budget"]["mode"], "unlimited")
         _atomic_write_json(self.cache, {"status": "cli_error", "quotas": {}})
         self.assertIsNone(self.app.store.get_quotas()["advisor"]["remaining_pct"])
 
