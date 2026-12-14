@@ -61,6 +61,16 @@ def discover_lan_ips() -> list[str]:
 HUB_SWITCH_VERSION = 2
 
 
+def _latest_package_mtime() -> float:
+    latest = 0.0
+    for module in Path(__file__).resolve().parent.glob("*.py"):
+        try:
+            latest = max(latest, module.stat().st_mtime)
+        except FileNotFoundError:
+            continue
+    return round(latest, 3)
+
+
 def scheduler_recent(rows: list[dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
     """Expose only dispatch telemetry needed by the cockpit, never brief text."""
     fields = ("at", "provider", "mode", "run_id", "phase", "complexity", "model", "effort", "window",
@@ -101,6 +111,8 @@ class TriBodyApp:
         listen_port: int = 8765,
         read_only_lan: bool = False,
     ) -> None:
+        self.started_at = utc_now()
+        self.code_mtime = _latest_package_mtime()
         self.data_dir = data_dir
         self.store = TriBodyStore(data_dir)
         self.inbox = InboxCollector(self.store)
@@ -352,6 +364,9 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json({
                     "ok": True,
                     "hub_switch_version": HUB_SWITCH_VERSION,
+                    "started_at": app.started_at,
+                    "code_mtime": app.code_mtime,
+                    "stale_code": _latest_package_mtime() > app.code_mtime,
                     "demo_mode": app.demo_mode,
                     "read_only_client": app.read_only_lan and not self._is_loopback(),
                     "server_time": utc_now(),

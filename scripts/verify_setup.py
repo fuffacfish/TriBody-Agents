@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 import sys
 import tempfile
 import threading
@@ -14,7 +16,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from tribody.lane import find_git  # noqa: E402
 from tribody.server import TriBodyApp, make_handler  # noqa: E402
+
+
+def check_rules_sync(root: Path) -> None:
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    desktop = (root / ".agents/rules/desktop.md").read_text(encoding="utf-8")
+    lines = desktop.replace("\r\n", "\n").split("\n")
+    if lines[0] == "---":
+        try:
+            end = lines.index("---", 1)
+        except ValueError:
+            raise ValueError("Unclosed YAML frontmatter in .agents/rules/desktop.md") from None
+        lines = lines[end + 1:]
+    body = "\n".join(lines).strip()
+    if hashlib.sha256(agents.encode("utf-8")).digest() != hashlib.sha256(body.encode("utf-8")).digest():
+        raise ValueError("Hub rules differ. Sync the bodies of AGENTS.md and .agents/rules/desktop.md.")
+
+
+def check_toolchain() -> dict[str, bool]:
+    return {"git": bool(find_git()), "node": bool(shutil.which("node"))}
 
 
 def _get_json(url: str) -> dict:
@@ -41,6 +63,12 @@ def _post_json(url: str, payload: dict) -> dict:
 
 
 def main() -> int:
+    try:
+        check_rules_sync(ROOT)
+    except (ValueError, OSError) as exc:
+        print(f"rules_sync: {exc}", file=sys.stderr)
+        return 1
+
     with tempfile.TemporaryDirectory(prefix="tribody-verify-") as tmp:
         tmp_path = Path(tmp)
         app = TriBodyApp(tmp_path, demo_mode=False)
@@ -94,7 +122,9 @@ def main() -> int:
 
             print(json.dumps({
                 "ok": True,
+                "toolchain": check_toolchain(),
                 "checked": [
+                    "rules_sync",
                     "health",
                     "clean_live_workspace",
                     "demo_isolation_and_satellites",

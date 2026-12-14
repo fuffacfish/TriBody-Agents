@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from scripts.pre_push_check import CHECKS, install_hook, run_checks
+from scripts.verify_setup import check_rules_sync, check_toolchain
 from tribody.__main__ import main
 from tribody.config import repo_root, update_config
 from tribody.lane import (
@@ -42,6 +43,27 @@ class LaneTests(unittest.TestCase):
         storage = tempfile.TemporaryDirectory()
         self.addCleanup(storage.cleanup)
         self.home = Path(storage.name)
+
+    def test_rules_sync_ignores_frontmatter_and_line_endings(self):
+        (self.home / "AGENTS.md").write_bytes(b"# Hub\nRead the runbook.\n")
+        desktop = self.home / ".agents/rules/desktop.md"
+        desktop.parent.mkdir(parents=True)
+        desktop.write_bytes(b"---\r\ntrigger: always_on\r\n---\r\n# Hub\r\nRead the runbook.\r\n")
+        check_rules_sync(self.home)
+
+        desktop.write_bytes(b"---\r\ntrigger: always_on\r\n---\r\n# Hub\r\nDifferent rule.\r\n")
+        with self.assertRaisesRegex(ValueError, r"Sync.*AGENTS\.md.*desktop\.md"):
+            check_rules_sync(self.home)
+
+    def test_toolchain_reports_available_and_missing_tools_as_booleans(self):
+        with patch("scripts.verify_setup.find_git", return_value="git") as git, \
+             patch("scripts.verify_setup.shutil.which", return_value=None) as which:
+            toolchain = check_toolchain()
+        git.assert_called_once_with()
+        which.assert_called_once_with("node")
+        self.assertEqual(set(toolchain), {"git", "node"})
+        self.assertIs(toolchain["git"], True)
+        self.assertIs(toolchain["node"], False)
 
     def test_machine_output_at_both_limits(self):
         status = _status_paths("MM a.py\x00 M folder/b with space.py\x00")

@@ -21,11 +21,22 @@ python -m tribody dispatch --exec configured --complexity normal --expect-provid
 
 任何代码在 `git push` 或封版前须通过上述 L2 全套验收。本机可用 `python -m tribody lane install-hook` 安装预推送钩子，由钩子运行 L2 的三项自动化检查。
 
+## Hub 交接与运行约定
+
+- 改动 `tribody/*.py` 后，用临时端口起隔离实例验收或核对 `/api/health` 的 `stale_code`，并提醒用户重启 8765 服务。
+- 给 Codex 派单时禁止桌面 GUI 自动化；`.agents/` 对其只读，由主控经用户授权同步规则。
+- `AGENTS.md` 与 `.agents/rules/desktop.md` 主体必须一致，由 `scripts/verify_setup.py` 校验。
+- 克隆仓库后先运行 `python -m tribody lane install-hook`。
+- 启动时若存在 `data/user_prefs.md` 则读取用户偏好；`projects/` 以本地实际目录为准。
+- 经用户明确授权后咨询 Claude 的方法见 `docs/hub-runbook.md`。
+
 ## Repository Boundaries
 
 - Runtime state lives in `data/` (or `$TRIBODY_HOME`) and is gitignored. Never commit personal logs, credentials, or local workspace paths.
 - Keep synthetic demo data (`--demo`) clearly separated from live telemetry. Never present demo numbers as live measurements.
 - Run `python3 -m unittest discover -s tests`, `python3 scripts/verify_setup.py`, and `python3 scripts/privacy_audit.py` before pushing changes.
+
+
 
 ## Verification & Rework Limits
 - Never treat "command exited" as verified; run deterministic checks via `python -m tribody verify`.

@@ -1,5 +1,6 @@
 """Exercise Hub permissions, persistence and quota mapping over local HTTP."""
 
+from datetime import datetime, timezone
 import json
 import tempfile
 import threading
@@ -76,6 +77,23 @@ class HubSwitchTests(unittest.TestCase):
     def switch(self, provider, host="127.0.0.1"):
         headers = {"X-TriBody-Local": "1", "Origin": f"http://{host}:{self.server.server_port}"}
         return self.request("/api/hub", payload={"provider": provider}, headers=headers, host=host)
+
+    def test_health_reports_startup_and_stale_code(self):
+        status, health = self.request("/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["started_at"], self.app.started_at)
+        started_at = datetime.fromisoformat(health["started_at"].replace("Z", "+00:00"))
+        self.assertEqual(started_at.utcoffset(), timezone.utc.utcoffset(None))
+        self.assertEqual(health["code_mtime"], self.app.code_mtime)
+        self.assertGreater(health["code_mtime"], 0)
+        self.assertIs(health["stale_code"], False)
+
+        with patch("tribody.server._latest_package_mtime", return_value=self.app.code_mtime + 1):
+            status, stale_health = self.request("/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(stale_health["started_at"], health["started_at"])
+        self.assertEqual(stale_health["code_mtime"], health["code_mtime"])
+        self.assertIs(stale_health["stale_code"], True)
 
     def test_executor_switch_local_only_and_existing_tasks(self):
         headers = {"X-TriBody-Local": "1", "Origin": f"http://127.0.0.1:{self.server.server_port}"}
