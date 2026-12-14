@@ -1,5 +1,6 @@
 /* TriBody Obsidian Cockpit & Light Cream dual-theme Web App HUD stylesheet. */
 :root {
+  color-scheme: light;
   --bg: #eef3f6;
   --surface-1: #f7fafb;
   --surface-2: #ffffff;
@@ -26,6 +27,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #041017;
   --surface-1: #071923;
   --surface-2: #0c2230;
@@ -46,6 +48,12 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+html { scrollbar-color: var(--hairline-strong) var(--surface-sunken); scrollbar-width: thin; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: var(--surface-sunken); }
+::-webkit-scrollbar-thumb { background: var(--hairline-strong); border-radius: 999px; border: 2px solid var(--surface-sunken); }
+::-webkit-scrollbar-thumb:hover { background: var(--teal); }
+::-webkit-scrollbar-corner { background: var(--surface-sunken); }
 
 html, body {
   margin: 0;

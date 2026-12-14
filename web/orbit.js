@@ -950,6 +950,7 @@
       stage.onpointerup = endDrag;
       stage.onpointercancel = endDrag;
       stage.addEventListener('wheel', e => {
+        if (!e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
         zoom = Math.max(0.6, Math.min(2.4, zoom * Math.exp(-e.deltaY * 0.002)));
         invalidate();
