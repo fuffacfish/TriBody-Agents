@@ -174,8 +174,8 @@ def evaluate_routing(
             notes_en.append("Critical architecture: suggest asking the user to authorize Claude consultation; no automatic call.")
             notes_zh.append("关键架构建议向用户申请 Claude 咨询授权；不会自动调用。")
         else:
-            notes_en.append("Claude consultation may be suggested after two rework rounds, subject to user authorization; no automatic call.")
-            notes_zh.append("仅在两轮返工后可建议用户授权 Claude 咨询；不会自动调用。")
+            notes_en.append("Claude consultation is available whenever the user authorizes it; no automatic call.")
+            notes_zh.append("用户随时可授权咨询 Claude；不会自动调用。")
 
     gate_en = f"Advisor ledger: {budget['used']} recorded ({budget['window_hours']:g}h); user-authorized consultations have no call or quota cap."
     gate_zh = f"顾问近 {budget['window_hours']:g} 小时已记录 {budget['used']} 次；经用户授权即可咨询，无次数与额度限制。"
