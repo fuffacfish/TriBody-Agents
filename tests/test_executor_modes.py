@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from tribody.providers import plan
+from tribody.providers import describe, plan
 from tribody.config import update_config
 from tribody.store import TriBodyStore, utc_now
 from tribody.executor import dispatch_to_executor
@@ -82,3 +82,19 @@ class Modes(unittest.TestCase):
             self.assertNotIn("--dangerously-skip-permissions",result["argv"])
             result = dispatch_to_executor(self.store,"codex","test", self.home,complexity="normal")
             self.assertIn("gpt-6.2-sol",result["argv"])
+
+    def test_describe_preserves_hub_thin_for_non_codex_modes(self):
+        for mode in ("Gemini", "Auto"):
+            cfg = update_config(self.home, {"executor_mode": mode})
+            routing = {"tier": "hub_thin", "dispatch_policy": {}}
+            with patch("tribody.providers.pools", return_value={"Codex": usage(80), "Gemini": usage(25)}):
+                describe(self.store, cfg, {}, routing)
+            self.assertEqual(routing["tier"], "hub_thin")
+        routing = {"tier": "hub_thin", "dispatch_policy": {}}
+        with patch("tribody.providers.pools", return_value={"Codex": usage(2), "Gemini": usage(2)}):
+            describe(self.store, self.cfg, {}, routing)
+        self.assertEqual(routing["tier"], "quota_confirmation")
+        routing = {"tier": "standard_3track", "dispatch_policy": {}}
+        with patch("tribody.providers.pools", return_value={"Codex": usage(80), "Gemini": usage(80)}):
+            describe(self.store, self.cfg, {}, routing)
+        self.assertEqual(routing["tier"], "adaptive")

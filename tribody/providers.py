@@ -120,7 +120,10 @@ def describe(store, cfg, quotas, routing):
     if mode != "Codex":
         routing["summary_zh"] = f"执行器 {mode} · 常规任务预计使用 {provider}。低于 30% 优先换池，低于 5% 或额度未知需确认。Claude 仅经授权咨询。"
         routing["summary_en"] = f"Executor {mode} · Normal task preview: {provider}. Claude requires authorization."
-        routing["tier"] = "adaptive" if pick["allowed"] else "quota_confirmation"
+        if not pick["allowed"]:
+            routing["tier"] = "quota_confirmation"
+        elif routing.get("tier") not in ("hub_thin", "advisor_thin_hub"):
+            routing["tier"] = "adaptive"
     if provider == "DeepSeek":
         policy.update(default_model="deepseek-chat", attack_model="deepseek-reasoner")
         routing.update(executor_profile="deepseek", profile_summary_zh="DeepSeek DSH · 按量 API",
