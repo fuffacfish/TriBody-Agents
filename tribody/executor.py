@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -54,6 +56,20 @@ def _truncate_bytes(text: str, max_bytes: int) -> str:
     if len(raw) <= max_bytes:
         return text
     return raw[-max_bytes:].decode("utf-8", errors="replace")
+
+
+def extract_tokens_used(text: str) -> int | None:
+    codex = list(re.finditer(
+        r"(?m)^[ \t]*tokens used\s*\r?\n\s*([0-9]+(?:,[0-9]{3})*)\s*(?=\Z|^--- STDERR ---$)", text
+    ))
+    matches = codex or list(re.finditer(r'(?<!\\)"total_tokens"\s*:\s*([0-9]+)(?=\s*(?:[,}]|\Z))', text))
+    if not matches:
+        return None
+    try:
+        value = int(matches[-1].group(1).replace(",", ""))
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 def dispatch_to_executor(
@@ -125,7 +141,8 @@ def dispatch_to_executor(
         quota = readings[provider]
         wait = True
     if selection and executor_name == "gemini":
-        argv = [agy_path() or "agy", "--sandbox", "--model", selection["model"], "--print", prompt]
+        argv = [agy_path() or "agy", "--sandbox", "--model", selection["model"],
+                "--output-format", "json", "--print", prompt]
     else:
         argv = resolve_executor_argv(config, executor_name, prompt,
                                      selection["model"] if selection else None,
@@ -243,6 +260,7 @@ def dispatch_to_executor(
     returncode: int | None = None
     final_state = "failed"
     log_body = ""
+    tokens = None
     try:
         proc = subprocess.run(
             run_argv,
@@ -257,6 +275,7 @@ def dispatch_to_executor(
         )
         returncode = proc.returncode
         combined = f"--- STDOUT ---\n{proc.stdout}\n--- STDERR ---\n{proc.stderr}\n"
+        tokens = extract_tokens_used(combined)
         log_body = _truncate_bytes(combined, max_log)
         final_state = "done_unverified" if proc.returncode == 0 else "failed"
     except OSError as exc:
@@ -268,6 +287,12 @@ def dispatch_to_executor(
         log_body = _truncate_bytes(f"TIMEOUT after {eff_timeout}s\n{out_s}\n{err_s}", max_log)
 
     log_path.write_text(log_body, encoding="utf-8")
+    token_warning = {}
+    if tokens is not None:
+        try:
+            store.add_tokens(dt.date.today().isoformat(), "executor", tokens, event_key=run_id)
+        except OSError:
+            token_warning["token_warning"] = "Could not record usage. Run tokens backfill to retry."
     if selection:
         after_quota = pools(store, config)[provider]
         after_windows = quota_windows(after_quota, int(config.get("routing", {}).get("quota_stale_after_seconds", 21600)))
@@ -356,4 +381,5 @@ def dispatch_to_executor(
         "verification": verification,
         "selection": selection,
         "at": utc_now(),
+        **token_warning,
     }

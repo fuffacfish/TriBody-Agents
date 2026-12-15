@@ -405,7 +405,9 @@ class TriBodyStore:
         with _LOCK:
             raw = _read_json(self.tokens_path, None)
             if isinstance(raw, dict) and isinstance(raw.get("series"), list):
-                series = raw["series"][-days:]
+                today = dt.date.today()
+                cutoff = (today - dt.timedelta(days=days - 1)).isoformat()
+                series = [row for row in raw["series"] if cutoff <= row.get("date", "") <= today.isoformat()]
                 totals = {r: sum(int(row.get(r, 0)) for row in series) for r in ROLE_IDS}
                 grand = sum(totals.values())
                 shares = {r: (totals[r] / grand if grand else 0.0) for r in ROLE_IDS}
@@ -426,25 +428,47 @@ class TriBodyStore:
             }
 
     def record_token_day(self, date_str: str, hub: int, executor: int, advisor: int) -> dict[str, Any]:
-        with _LOCK:
-            raw = _read_json(self.tokens_path, {"series": []})
-            series = raw.get("series", []) if isinstance(raw, dict) else []
-            updated = False
-            row = {
-                "date": date_str,
-                "label": date_str[5:],
-                "hub": max(0, int(hub)),
-                "executor": max(0, int(executor)),
-                "advisor": max(0, int(advisor)),
-                "total": max(0, int(hub)) + max(0, int(executor)) + max(0, int(advisor)),
-            }
-            for i, existing in enumerate(series):
-                if existing.get("date") == date_str:
-                    series[i] = row
-                    updated = True
-                    break
-            if not updated:
-                series.append(row)
-                series.sort(key=lambda x: x.get("date", ""))
-            _atomic_write_json(self.tokens_path, {"series": series[-90:]})
-            return row
+        from .quota_policy import writer
+
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with _LOCK, writer(self.tokens_path, blocking=True):
+            raw, days = self._token_history()
+            return self._save_token_day(raw, days, date_str, {
+                "hub": max(0, int(hub)), "executor": max(0, int(executor)), "advisor": max(0, int(advisor)),
+            })
+
+    def add_tokens(self, date_str: str, role: str, delta: int, *, event_key: str | None = None) -> dict[str, Any]:
+        from .quota_policy import writer
+
+        if role not in ROLE_IDS or type(delta) is not int or delta <= 0:
+            raise ValueError("Expected a valid role and a positive integer token count")
+        date = dt.date.fromisoformat(date_str)
+        if date.isoformat() != date_str:
+            raise ValueError("Expected a date in YYYY-MM-DD format")
+        if date < dt.date.today() - dt.timedelta(days=89):
+            return {"recorded": False, "reason": "outside_retention"}
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with _LOCK, writer(self.tokens_path, blocking=True):
+            raw, days = self._token_history()
+            keys = raw.get("recorded_keys", [])
+            if event_key is not None:
+                if event_key in keys:
+                    return {"recorded": False}
+                raw["recorded_keys"] = [*keys, event_key][-1000:]
+            existing = days.get(date_str, {})
+            counts = {r: int(existing.get(r, 0)) for r in ROLE_IDS}
+            counts[role] += delta
+            return {"recorded": True, "row": self._save_token_day(raw, days, date_str, counts)}
+
+    def _token_history(self) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        raw = _read_json(self.tokens_path, {})
+        raw = raw if isinstance(raw, dict) else {}
+        return raw, {row["date"]: row for row in raw.get("series", []) if "date" in row}
+
+    def _save_token_day(self, raw: dict, days: dict, date_str: str, counts: dict[str, int]) -> dict[str, Any]:
+        row = {"date": date_str, "label": date_str[5:], **counts, "total": sum(counts.values())}
+        days[date_str] = row
+        cutoff = (dt.date.today() - dt.timedelta(days=89)).isoformat()
+        raw["series"] = [days[key] for key in sorted(days) if key >= cutoff][-90:]
+        _atomic_write_json(self.tokens_path, raw)
+        return row

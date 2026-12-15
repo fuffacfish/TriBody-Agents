@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import sys
 import time
@@ -10,12 +11,12 @@ from pathlib import Path
 
 from .collectors import collect_local_sessions_metadata
 from .config import (
-    DEFAULT_CONFIG, EXECUTOR_PROFILES, _configure_console_utf8, ensure_initialized,
+    DEFAULT_CONFIG, EXECUTOR_PROFILES, ROLE_IDS, _configure_console_utf8, ensure_initialized,
     load_config, resolve_data_dir, update_config,
 )
 from .lane import DEFAULT_LANE, LANES, LANE_POLICY, quick_ratio_stats, record_quick_check, run_quick_check
 from .probe import probe_environment, recommend_executor_profile
-from .executor import dispatch_to_executor
+from .executor import dispatch_to_executor, extract_tokens_used
 from .routing import evaluate_routing, reserve_advisor_gate
 from .server import run_server
 from .store import TriBodyStore
@@ -63,6 +64,23 @@ def _configure(args: argparse.Namespace) -> int:
     return 0
 
 
+def _backfill_tokens(store: TriBodyStore) -> dict[str, int]:
+    result = dict(scanned=0, recorded=0, skipped=0, total_tokens=0)
+    for path in sorted((store.data_dir / "runs").glob("RUN-*.log")):
+        result["scanned"] += 1
+        try:
+            date_str = dt.datetime.fromtimestamp(path.stat().st_mtime).date().isoformat()
+            tokens = extract_tokens_used(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            tokens = None
+        if tokens is not None and store.add_tokens(date_str, "executor", tokens, event_key=path.stem)["recorded"]:
+            result["recorded"] += 1
+            result["total_tokens"] += tokens
+        else:
+            result["skipped"] += 1
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_console_utf8()
     parser = argparse.ArgumentParser(
@@ -71,6 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--data-dir", default=None, help="Workspace data directory (default: $TRIBODY_HOME or ./data)")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_tokens = sub.add_parser("tokens", help="Record measured token usage")
+    token_sub = p_tokens.add_subparsers(dest="token_cmd", required=True)
+    token_add = token_sub.add_parser("add", help="Add a measured token count")
+    token_add.add_argument("--role", choices=ROLE_IDS, required=True)
+    token_add.add_argument("--tokens", type=int, required=True)
+    token_add.add_argument("--date", default=dt.date.today().isoformat())
+    token_add.add_argument("--key")
+    token_sub.add_parser("backfill", help="Record measured counts from local Executor run logs")
 
     probe = sub.add_parser("probe", help="Check CLI availability and sign-in hints without writing")
     probe.add_argument("--json", action="store_true")
@@ -237,6 +264,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     store = TriBodyStore(data_dir, initialize=not (args.cmd == "dispatch" and args.exec_name and not args.run))
+
+    if args.cmd == "tokens":
+        try:
+            result = (store.add_tokens(args.date, args.role, args.tokens, event_key=args.key)
+                      if args.token_cmd == "add" else _backfill_tokens(store))
+        except (OSError, ValueError) as exc:
+            print(f"Tokens: {exc}" if isinstance(exc, ValueError) else "Tokens: could not update ledger", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
 
     if args.cmd == "serve":
         cfg = load_config(data_dir)

@@ -14,6 +14,7 @@
 
   let state = null;
   let tokenDays = 7;
+  let usageRequest = 0;
   let filterStatus = 'all';
   let filterRole = '';
   let filterQuery = '';
@@ -595,7 +596,6 @@
             <span>${esc(task.task_id)}</span>
             <span>${esc(rInfo.name || task.owner)}</span>
             <span>${esc(task.project)}</span>
-            <span>${esc(task.track)}</span>
             <span>${esc(stageLabel(task.stage))}</span>
             <span>${formatAgo(task.updated_at)}</span>
             ${task.rework_count ? `<span>R${task.rework_count}</span>` : ''}
@@ -688,7 +688,9 @@
     }
 
     const budget = state?.routing?.gate_budget;
-    $('gatesBudget').textContent = t('gatesBudget').replace('{used}', budget?.used ?? 0);
+    $('gatesBudget').textContent = budget?.limit == null
+      ? t('gatesBudget').replace('{used}', budget?.used ?? 0)
+      : `${budget.used ?? 0}/${budget.limit}`;
     const gates = state?.gates || [];
     $('gatesFeed').innerHTML = gates.length
       ? gates.slice(0, 8).map(g => `
@@ -752,9 +754,47 @@
     orbitScene.update(state?.orbit);
   }
 
+  function renderUsageActivity(data) {
+    const activity = data.activity;
+    const number = new Intl.NumberFormat(i18n.getLang());
+    for (const [id, value] of Object.entries({
+      usageTotal: data.totals?.total,
+      usageDispatches: activity?.dispatches,
+      usageQuickFixes: activity?.quick_fixes,
+      usageConsults: activity?.consults,
+    })) {
+      $(id).textContent = Number.isFinite(value) ? number.format(value) : '—';
+    }
+
+    const runs = activity?.recent_runs || [];
+    $('usageRecent').hidden = !activity;
+    $('usageRunsEmpty').hidden = runs.length > 0;
+    $('usageTableWrap').hidden = runs.length === 0;
+    const results = {
+      done_unverified: 'statusReview', done: 'statusDone', verified: 'statusDone',
+      failed: 'usageFailed', timeout: 'usageTimeout', verification_failed: 'usageVerificationFailed',
+    };
+    $('usageRuns').innerHTML = runs.map(run => {
+      const windowLabel = { 300: '5h', 10080: '7d' }[run.window];
+      const model = [run.model || run.provider, run.effort].filter(Boolean).join(' · ');
+      const change = Number.isFinite(run.observed_change_pct)
+        ? `${number.format(run.observed_change_pct)}%` : '—';
+      return `<tr>
+        <td>${esc(run.run_id || '—')}</td>
+        <td>${esc(model || '—')}</td>
+        <td>${esc(windowLabel || (run.window !== 'unknown' && run.window) || '—')}</td>
+        <td>${esc(change)}</td>
+        <td>${esc(results[run.result] ? t(results[run.result]) : run.result || '—')}</td>
+      </tr>`;
+    }).join('');
+  }
+
   async function loadTokens() {
+    const request = ++usageRequest;
     try {
       const data = await api(`/api/tokens?days=${tokenDays}`);
+      if (request !== usageRequest) return;
+      renderUsageActivity(data);
       const hasData = (data.series || []).length > 0 && (data.totals?.total || 0) > 0;
       $('usageEmpty').hidden = hasData;
       $('usageCharts').hidden = !hasData;

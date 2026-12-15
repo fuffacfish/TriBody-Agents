@@ -4,7 +4,7 @@
 
 1. 新克隆仓库后，先运行 `python -m tribody lane install-hook`。
 2. Gemini 和 Codex 主控启动时共同读取本地 `data/user_prefs.md`（若存在）。个人协作偏好保存在此文件中，由 Git 忽略。项目以 `projects/` 下的实际目录为准。
-3. Codex 沙箱对 `.agents/` 只读。修改 `AGENTS.md` 后，由主控经用户授权同步 `.agents/rules/desktop.md` 的主体，保留文件顶部的 YAML frontmatter，再运行 `python scripts/verify_setup.py`。
+3. Codex 沙箱对 `.agents/` 只读。修改 `AGENTS.md` 后，由主控经用户授权同步 `.agents/rules/desktop.md` 的主体，保留文件顶部的 YAML frontmatter，再运行 `python scripts/verify_setup.py` 的 `rules_sync` 检查。
 
 ## 咨询 Claude
 
@@ -13,8 +13,10 @@
 1. 创建咨询事件，记下返回的 `EV-xxxxxx`。
 
    ```sh
-   python -m tribody dispatch --from hub --to advisor --kind consult --status running "<摘要>"
+   python -m tribody dispatch --from hub --to advisor --kind consult --status active "<摘要>"
    ```
+
+   星图兼容 `active` 和 `running`。 The orbit accepts both `active` and `running`.
 
 2. 用该事件编号登记顾问台账。按场景选择 `visual_or_tone`、`major_plan_fork` 或 `rework_arbitration`。
 
@@ -31,7 +33,13 @@
 4. 收到回复后，记录结论和回执。
 
    ```sh
-   python -m tribody dispatch --from advisor --to hub --kind receipt --status done "<结论>"
+   python -m tribody dispatch --from advisor --to hub --kind receipt --status done "[EV-xxxxxx] <结论>"
+   ```
+
+   如顾问工具返回实测 Token，可用咨询事件编号幂等记账。 If the advisor reports an actual token count, record it using the consultation event ID to prevent duplicate entries.
+
+   ```sh
+   python -m tribody tokens add --role advisor --tokens <N> --key <EV-ID>
    ```
 
 ## 验收后端与识别旧服务

@@ -6,6 +6,7 @@ import json
 import mimetypes
 import socket
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,7 @@ from .demo import build_demo_snapshot, build_demo_tokens
 from .lane import DEFAULT_LANE, LANES, quick_ratio_stats
 from .orbit import project_orbit
 from .providers import MODES, describe
+from .quota_policy import stamp
 from .routing import evaluate_routing, reserve_advisor_gate
 from .store import TriBodyStore, utc_now
 
@@ -248,7 +250,21 @@ class TriBodyApp:
         use_demo = self.demo_mode if force_demo is None else force_demo
         if use_demo:
             return build_demo_tokens(days)
-        return self.store.get_tokens(days)
+        result = self.store.get_tokens(days)
+        counts = quick_ratio_stats(self.store, days)
+        now = time.time()
+        cutoff = now - days * 86400
+        after = [row for row in reversed(self.store.scheduler_history()) if row.get("phase") == "after"]
+        after.sort(key=lambda row: stamp(row.get("at")), reverse=True)
+        fields = ("run_id", "provider", "model", "complexity", "effort", "window",
+                  "observed_change_pct", "result", "at")
+        result["activity"] = {
+            "dispatches": counts["task_count"],
+            "quick_fixes": counts["quick_count"],
+            "consults": sum(cutoff <= stamp(row.get("at")) <= now for row in self.store.get_gates(limit=None)),
+            "recent_runs": [{key: row.get(key) for key in fields} for row in after[:12]],
+        }
+        return result
 
 
 class TriBodyHTTPServer(ThreadingHTTPServer):

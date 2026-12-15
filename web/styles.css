@@ -794,7 +794,18 @@ body.orbit-standalone { min-height: 100svh; display: flex; flex-direction: colum
 #dispatchesFeed .dispatch-original { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Usage Charts */
+.usage-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; }
+.usage-metrics > div { background: var(--surface-2); border: 1px solid var(--hairline); border-radius: var(--radius-s); padding: 8px 10px; }
+.usage-metrics dt, .usage-table th { color: var(--ink-3); font-size: 12px; }
+.usage-metrics dd { margin: 4px 0 0; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-recent { margin-top: 16px; }
+.usage-recent h3 { margin: 0 0 8px; }
+.usage-table-wrap { overflow-x: auto; }
+.usage-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; white-space: nowrap; }
+.usage-table th, .usage-table td { padding: 6px 8px; border-bottom: 1px solid var(--hairline); }
+.usage-table td:first-child, .usage-table td:nth-child(4) { font-variant-numeric: tabular-nums; }
 .charts-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 18px; }
+.charts-grid[hidden] { display: none; }
 .donut-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .donut-wrap svg .sum { fill: var(--ink-1); font: 700 22px ui-monospace, Menlo, monospace; text-anchor: middle; }
 .donut-wrap svg .sub { fill: var(--ink-3); font: 11px ui-monospace, Menlo, monospace; text-anchor: middle; }
@@ -884,6 +895,7 @@ body.widget-mode { padding: 12px; min-height: 100svh; }
 
 @media (max-width: 600px) {
   #agyStatus { order: 1; flex-basis: 100%; }
+  .usage-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 #execNote { color: var(--ink-2); font-size: 12px; line-height: 1.6; }

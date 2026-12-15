@@ -2,6 +2,15 @@
 
 ## [Unreleased] — 0.6.0
 
+- P0/P1 精简驾驶舱与任务列表，统一 5h/7d 额度卡高度和深色滚动条。3D 星图显示实时模型，支持 `Ctrl+滚轮` 缩放。
+  P0/P1 simplify the cockpit and task list, align 5h/7d quota cards, and standardize dark scrollbars. The 3D orbit shows live models and supports Ctrl+wheel zoom.
+- 新增工作通道 `lane`、快修验收 `quick-check` 和 L2 预推送钩子。Hub 交接手册记录 `rules_sync` 与 `stale_code` 校验。
+  Add work lanes, quick-fix checks, and the L2 pre-push hook. The Hub runbook covers `rules_sync` and `stale_code` checks.
+- Claude 顾问取消次数和额度限制，保留用户授权与台账。修复星图请示光流，回执立即结束请示并短暂点亮回流。
+  Remove Claude consultation count and quota caps while retaining user authorization and the ledger. Consultation receipts switch the orbit from the outgoing stream to a brief return stream.
+- 用量统计显示实测 Token、派单、快修、顾问咨询及近期执行额度变动。等待完成的执行自动记账，支持手动录入和按运行编号去重回填。
+  Usage shows measured tokens, dispatches, quick fixes, consultations, and recent execution quota changes. Waiting for an executor run records reported tokens automatically, with manual entry and backfill deduplicated by run ID.
+
 - Add read-only `probe` and one-command `configure`. Codex Pro selects Astra 6.3 automatically. Plus users choose Sol 6.2 or Astra.
 - Expose the executor profile and bilingual guidance in routing results while retaining existing summaries. Add a [model upgrade checklist](docs/MODEL_UPGRADE_PLAYBOOK.md).
 - 引导缩为一次订阅提问。Gemini 4 Neon 负责对话和验收，Sol 负责省额碎单，Astra 支持按合约检查视觉与视听结果，Opus 只审关键决策。

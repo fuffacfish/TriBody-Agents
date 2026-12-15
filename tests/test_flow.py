@@ -95,6 +95,27 @@ class FlowTests(unittest.TestCase):
         pending["at"] = stamp(10)
         self.assertFalse(flowing(project(events), "executor", "hub"))
 
+    def test_advisor_consultation_closes_and_receipt_flows_for_eight_seconds(self):
+        consult = dict(event_id="EV-CONSULT", source="hub", target="advisor", kind="consult", at=stamp(30))
+        reply = dict(event_id="EV-REPLY", source="advisor", target="hub", kind="receipt",
+                     status="done", at=stamp(2))
+        for status in ("active", "running"):
+            with self.subTest(status=status):
+                request = dict(consult, status=status)
+                self.assertTrue(flowing(project([request]), "hub", "advisor"))
+                result = project([reply, request])
+                self.assertFalse(flowing(result, "hub", "advisor"))
+                self.assertTrue(flowing(result, "advisor", "hub"))
+
+        request = dict(consult, status="active")
+        self.assertFalse(flowing(project([dict(request, at=stamp(900))]), "hub", "advisor"))
+        self.assertFalse(flowing(project([dict(reply, at=stamp(8)), request]), "advisor", "hub"))
+        older = dict(reply, at=stamp(45))
+        self.assertTrue(flowing(project([older, request]), "hub", "advisor"))
+        self.assertFalse(flowing(project([dict(older, summary="[EV-CONSULT] reviewed"), request]),
+                                 "hub", "advisor"))
+        self.assertTrue(flowing(project([dict(reply, status="verified"), request]), "advisor", "hub"))
+
     def test_zombie_and_legacy_and_demo(self):
         run = "RUN-AAAA1111"
         self.assertFalse(flowing(project([dispatch(run, "T-1", 90000)],

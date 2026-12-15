@@ -22,11 +22,12 @@ from pathlib import Path
 from tribody.collectors import InboxCollector, collect_local_sessions_metadata
 from tribody.config import load_config
 from tribody.demo import build_demo_snapshot, build_demo_tokens
-from tribody.executor import dispatch_to_executor
+from tribody.executor import dispatch_to_executor, extract_tokens_used
+from tribody.lane import LEDGER
 from tribody.orbit import project_orbit
 from tribody.routing import evaluate_routing, reserve_advisor_gate
 from tribody.server import TriBodyApp, make_handler
-from tribody.store import TriBodyStore
+from tribody.store import TriBodyStore, _append_jsonl, utc_now
 from tribody.verify import create_receipt, verify_receipt
 
 
@@ -261,6 +262,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
 
         self.assertTrue(r_crit["dispatch_policy"]["advisor_requires_user_authorization"])
 
+    @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
     def test_executor_dry_run_real_fake_codex_and_missing_binary(self) -> None:
         import os
         import stat
@@ -288,7 +290,8 @@ if (-not $failed) { throw "Empty stubs must fail" }
             fake_bin = self.data_dir / "fake_bin"
             fake_bin.mkdir()
             fake_codex = fake_bin / ("codex.cmd" if os.name == "nt" else "codex")
-            fake_codex.write_text("@echo off\necho fake codex completed\nexit /b 0\n" if os.name == "nt" else "#!/bin/sh\necho 'fake codex completed'\nexit 0\n", encoding="utf-8")
+            fake_codex.write_text("@echo off\necho tokens used\necho 133,202\nexit /b 0\n" if os.name == "nt"
+                                  else "#!/bin/sh\nprintf 'tokens used\\n133,202\\n'\nexit 0\n", encoding="utf-8")
             fake_codex.chmod(fake_codex.stat().st_mode | stat.S_IEXEC)
             os.environ["PATH"] = f"{fake_bin}{os.pathsep}{old_path}"
 
@@ -305,11 +308,59 @@ if (-not $failed) { throw "Empty stubs must fail" }
             self.assertEqual(res["states"], ["queued", "running", "done_unverified", "verified"])
             self.assertEqual(res["verification"]["verdict"], "PASS")
             self.assertTrue((self.data_dir / res["log_file"]).exists())
+            self.assertEqual(self.store.get_tokens()["totals"]["executor"], 133202)
+            counted = self.store.add_tokens(dt.date.today().isoformat(), "executor", 133202, event_key=res["run_id"])
+            self.assertFalse(counted["recorded"])
             dispatches = self.store.get_dispatches(limit=5)
             self.assertTrue(any(d["kind"] == "dispatch" for d in dispatches))
             self.assertTrue(any(d["kind"] == "receipt" and d["status"] == "verified" for d in dispatches))
         finally:
             os.environ["PATH"] = old_path
+
+    def test_extract_tokens_used(self) -> None:
+        for text, expected in (
+            ("tokens used\n133,202", 133202),
+            ("tokens used\r\n 133,202\r\n", 133202),
+            ('{"usage": {"total_tokens": 4200}}', 4200),
+            ('{"total_tokens": 0}', None),
+            ('{"total_tokens": -10}', None),
+            ("tokens used\n133,202\nadditional response", None),
+            ("no measured usage", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(extract_tokens_used(text), expected)
+
+    def test_token_add_preserves_daily_totals_and_idempotency(self) -> None:
+        day = dt.date.today().isoformat()
+        self.store.record_token_day(day, 20, 30, 40)
+        self.assertEqual(self.store.add_tokens(day, "executor", 10, event_key="RUN-1")["row"]["total"], 100)
+        self.assertFalse(self.store.add_tokens(day, "advisor", 120, event_key="RUN-1")["recorded"])
+        self.store.add_tokens(day, "advisor", 5)
+        self.assertEqual(self.store.get_tokens()["totals"], {"hub": 20, "executor": 40, "advisor": 45, "total": 105})
+        self.store.record_token_day(day, 20, 40, 45)
+        self.assertFalse(self.store.add_tokens(day, "executor", 10, event_key="RUN-1")["recorded"])
+        for role, count in (("invalid", 10), ("hub", 0), ("hub", -1)):
+            with self.subTest(role=role, count=count), self.assertRaises(ValueError):
+                self.store.add_tokens(day, role, count)
+
+    def test_token_backfill_cli_is_idempotent(self) -> None:
+        runs = self.data_dir / "runs"
+        runs.mkdir()
+        log = runs / "RUN-1.log"
+        log.write_text("tokens used\n133,202\n", encoding="utf-8")
+        (runs / "RUN-2.log").write_text('{"total_tokens": 4200}', encoding="utf-8")
+        (runs / "RUN-3.log").write_text("no measured usage", encoding="utf-8")
+        (runs / "unrelated.log").write_text("tokens used\n900\n", encoding="utf-8")
+        yesterday = dt.datetime.now().replace(hour=12, minute=0) - dt.timedelta(days=1)
+        os.utime(log, (yesterday.timestamp(), yesterday.timestamp()))
+        command = [sys.executable, "-m", "tribody", "--data-dir", str(self.data_dir), "tokens", "backfill"]
+        def backfill() -> dict:
+            return json.loads(subprocess.check_output(command, encoding="utf-8"))
+
+        self.assertEqual(backfill(), dict(scanned=3, recorded=2, skipped=1, total_tokens=137402))
+        self.assertEqual(backfill(), dict(scanned=3, recorded=0, skipped=3, total_tokens=0))
+        self.assertEqual(self.store.get_tokens()["series"][0]["date"], yesterday.date().isoformat())
+        self.assertEqual(self.store.get_tokens(1)["totals"]["executor"], 4200)
 
     def test_build_argv_windows_quotes_and_python_launchers(self) -> None:
         from tribody.verify import _build_argv
@@ -333,6 +384,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
         create_receipt(ws, 'T-PY', ['py -3 -m unittest discover'], output_path=receipt)
         self.assertEqual(verify_receipt(receipt)['verdict'], 'PASS')
 
+    @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
     def test_powershell_wrapper_and_batch_launchers(self) -> None:
         from tribody.config import save_config
         for suffix in ('.ps1', '.cmd', '.bat'):
@@ -350,6 +402,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
                 self.assertEqual(argv, expected + ['worker' + suffix, '中文 prompt with spaces'])
                 self.assertFalse(run.call_args.kwargs.get('shell', False))
 
+    @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
     def test_async_dispatch_closes_parent_log_and_windows_flags(self) -> None:
         for platform in ('nt', 'posix'):
             captured = []
@@ -367,6 +420,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
             self.assertTrue(captured[0].closed)
             self.assertEqual(popen.call_args.kwargs['creationflags'], 0x08000000 if platform == 'nt' else 0)
 
+    @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
     def test_real_async_dispatch(self) -> None:
         from tribody.config import save_config
         save_config(self.data_dir, {'executors': {'python': {
@@ -623,6 +677,19 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.assertTrue(dummy._is_loopback())
 
     def test_http_server_endpoints_and_pwa_assets(self) -> None:
+        past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat()
+        now = utc_now()
+        self.store.record_dispatch("hub", "executor", "PRIVATE BRIEF")
+        self.store.record_dispatch("hub", "advisor", "PRIVATE BRIEF", kind="consult")
+        _append_jsonl(self.store.dispatches_path, {"at": past, "kind": "dispatch"})
+        _append_jsonl(self.data_dir / LEDGER, {"at": now, "note": "PRIVATE QUICK FIX"})
+        _append_jsonl(self.data_dir / LEDGER, {"at": past})
+        self.store.append_gate({"at": now, "reason": "PRIVATE REASON"})
+        self.store.append_gate({"at": past})
+        run = dict(run_id="RUN-1", provider="Codex", model="gpt-6.2-sol", complexity="normal",
+                   effort="medium", window="300", observed_change_pct=1.2, result="done_unverified", at=now)
+        self.store.record_scheduler(dict(run, phase="after", brief="PRIVATE SCHEDULER BRIEF"))
+        self.store.record_scheduler(dict(run, phase="before", run_id="RUN-2"))
         app = TriBodyApp(self.data_dir, demo_mode=False, listen_host="0.0.0.0", listen_port=8765, read_only_lan=True)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
         port = server.server_address[1]
@@ -635,6 +702,19 @@ if (-not $failed) { throw "Empty stubs must fail" }
                 body = json.loads(resp.read().decode())
                 self.assertTrue(body["ok"])
                 self.assertFalse(body["read_only_client"])
+                self.assertFalse(body["stale_code"])
+
+            with urllib.request.urlopen(f"{base}/api/tokens?days=7", timeout=5) as resp:
+                usage = json.load(resp)
+                self.assertFalse(usage["is_demo"])
+                self.assertEqual(usage["totals"]["total"], 0)
+                self.assertEqual(usage["activity"], {
+                    "dispatches": 1, "quick_fixes": 1, "consults": 1, "recent_runs": [run],
+                })
+            with urllib.request.urlopen(f"{base}/api/tokens?days=7&demo=1", timeout=5) as resp:
+                usage = json.load(resp)
+                self.assertTrue(usage["is_demo"])
+                self.assertNotIn("activity", usage)
 
             with urllib.request.urlopen(f"{base}/api/remote-info", timeout=5) as resp:
                 info = json.loads(resp.read().decode())

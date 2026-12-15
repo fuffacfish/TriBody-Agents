@@ -1,4 +1,5 @@
 """No CLI calls: policy, quota estimation and routing regression tests."""
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -44,6 +45,7 @@ class Modes(unittest.TestCase):
         row["attribution"] = "shared_account"
         self.assertEqual(self.choice(20,20,[dict(row,run_id=str(i)) for i in range(5)])["provider"], "Codex")
 
+    @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
     def test_changed_provider_aborts_before_any_work(self):
         with patch("tribody.executor.pools",return_value={"Codex":usage(80),"Gemini":usage(10)}), \
              patch("tribody.executor.subprocess.run") as call:
@@ -58,6 +60,8 @@ class Modes(unittest.TestCase):
             result = dispatch_to_executor(self.store,"codex","test", self.home,task_id=task["task_id"])
             self.assertEqual(result["executor"], "gemini")
             self.assertIn("--sandbox",result["argv"])
+            output_index = result["argv"].index("--output-format")
+            self.assertEqual(result["argv"][output_index + 1], "json")
             self.assertNotIn("--dangerously-skip-permissions",result["argv"])
             result = dispatch_to_executor(self.store,"codex","test", self.home,complexity="normal")
             self.assertIn("gpt-6.2-sol",result["argv"])

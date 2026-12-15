@@ -12,13 +12,8 @@ from .codex_quota import uses_codex
 
 
 def _is_fresh(stamp: str | None, now: dt.datetime, window_sec: int = 300) -> bool:
-    if not stamp:
-        return False
-    try:
-        ts = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-        return 0 <= (now - ts).total_seconds() < window_sec
-    except ValueError:
-        return False
+    ts = _time(stamp)
+    return ts is not None and 0 <= (now - ts).total_seconds() < window_sec
 
 
 _RUN_ID = re.compile(r"\[(RUN-[A-Za-z0-9]+)\]")
@@ -154,9 +149,25 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
     sessions_by_id = {s.get("session_id"): s for s in sessions if s.get("session_id")}
 
     def active_event(ev: dict[str, Any]) -> bool:
+        started = _time(ev.get("at"))
+        status = ev.get("status")
+        if ev.get("kind") == "consult" and status in {"active", "running"}:
+            event_id = ev.get("event_id")
+            return (is_demo or _is_fresh(ev.get("at"), now, 900)) and not any(
+                other.get("kind") == "receipt"
+                and other.get("source") == ev.get("target")
+                and other.get("target") == ev.get("source")
+                and other.get("status") in _TERMINAL_RECEIPTS
+                and ((event_id and event_id in (other.get("summary") or ""))
+                     or (started and (received := _time(other.get("at"))) and received >= started))
+                for other in dispatches
+            )
+        if (ev.get("kind") == "receipt" and ev.get("source") == "advisor"
+                and ev.get("target") == "hub" and status in {"done", "verified"}):
+            return _is_fresh(ev.get("at"), now, 8)
+
         task = tasks_by_id.get(ev.get("task_id"))
         task_updated = _time(task.get("updated_at")) if task else None
-        started = _time(ev.get("at"))
         closed = (task and task.get("status") in {"done", "blocked", "failed", "timeout"}
                   and (not task_updated or not started or task_updated >= started))
         if not is_demo and closed:
