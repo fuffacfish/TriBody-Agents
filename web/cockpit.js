@@ -16,7 +16,6 @@
   let tokenDays = 7;
   let usageRequest = 0;
   let filterStatus = 'all';
-  let filterRole = '';
   let filterQuery = '';
   let activeTab = 'overview';
   let pollTimer = 0;
@@ -109,9 +108,14 @@
     document.querySelectorAll('[data-set-lang]').forEach(b => {
       b.setAttribute('aria-pressed', String(b.dataset.setLang === lang));
     });
-    $('starterPromptBox').value = t('starterPrompt');
+    $('moreBtn').setAttribute('aria-label', t('moreTitle'));
+    $('cmdDialog').setAttribute('aria-label', t('commandTitle'));
+    $('menuBarPopover').setAttribute('aria-label', t('btnMenuBar'));
     if (state) renderAll();
-    else renderHub();
+    else {
+      renderHub();
+      renderStatusBar();
+    }
   }
 
   function renderRouting() {
@@ -119,7 +123,6 @@
     const routing = state?.routing || {};
     const summary = lang === 'zh' ? (routing.summary_zh || '') : (routing.summary_en || '');
     const tier = routing.tier || 'standard_3track';
-    const budget = routing.gate_budget;
     const preview = routing.executor_preview;
     const tierKey = {
       standard_3track: 'routingStandard', adaptive: 'routingAdaptive',
@@ -127,12 +130,11 @@
       hub_thin: 'routingLean', unknown_conservative: 'routingConservative',
       quota_confirmation: 'routingConfirm',
     }[tier];
-    $('routingBanner').dataset.warning = String(
+    $('controlStrip').dataset.warning = String(
       ['executor_recovery', 'advisor_thin_hub', 'hub_thin', 'quota_confirmation'].includes(tier) ||
-      ['low', 'critical'].includes(preview?.warning));
+      preview?.allowed === false || ['low', 'critical'].includes(preview?.warning));
     $('routingText').textContent = t('routingLine')
-      .replace('{tier}', tierKey ? t(tierKey) : tier.replace(/_/g, ' '))
-      .replace('{used}', budget?.used ?? 0);
+      .replace('{tier}', tierKey ? t(tierKey) : tier.replace(/_/g, ' '));
     $('routingDetails').title = summary;
     $('routingPolicy').hidden = false;
     $('routingSummary').textContent = summary;
@@ -163,9 +165,8 @@
     codexToggle.disabled = changingCodexSync;
     codexToggle.textContent = t(codex?.enabled ? 'codexDisable' : 'codexEnable');
     codexToggle.setAttribute('aria-pressed', String(!!codex?.enabled));
-    $('syncSettings').hidden = toggle.hidden && codexToggle.hidden;
     $('agyLabel').hidden = $('agyStatus').hidden = !ag;
-    row.hidden = !ag && $('syncSettings').hidden;
+    row.hidden = !ag && codexToggle.hidden;
     if (!ag) return;
     toggle.textContent = t(ag.enabled ? 'agyDisable' : 'agyEnable');
     toggle.setAttribute('aria-pressed', String(ag.enabled));
@@ -238,13 +239,35 @@
   });
 
   const laneLabels = {auto: 'laneAuto', quick: 'laneQuick', task: 'laneTask', release: 'laneRelease'};
+  function syncSummary() {
+    if (hubOnline === false) return t('statusOffline');
+    if (state.is_demo) return t('orbitDemo');
+    const ag = state.antigravity;
+    const codex = state.codex_quota;
+    const checks = [];
+    if (ag?.enabled) checks.push(ag.quota_status, ag.activity_status);
+    if (codex?.enabled) checks.push(codex.status);
+    if (!checks.length) return t('syncDisabled');
+    const mark = checks.some(status => !['ok', 'pending'].includes(status)) ? '!'
+      : checks.includes('pending') ? '…' : '✓';
+    return `${t('syncLabel')} ${mark}`;
+  }
+
   function renderLane() {
     const picker = $('lanePicker');
     const current = state?.lane || 'auto';
     const stats = state?.lane_stats;
-    $('laneLabel').textContent = t('laneLabel').replace('{lane}', t(laneLabels[current] || laneLabels.auto));
+    const lane = t('laneLabel').replace('{lane}', t(laneLabels[current] || laneLabels.auto));
+    $('routingLane').textContent = current === 'auto' ? `${lane} · ${t('laneAutoHelp')}` : lane;
+    if (state) {
+      const roles = state.config?.roles || {};
+      const hub = state.hub_provider || roles.hub?.provider || '—';
+      const provider = state.executor_provider || state.routing?.executor_preview?.provider || roles.executor?.provider || '—';
+      const executor = state.executor_mode === 'Auto' ? `${t('laneAuto')}(→${provider})` : state.executor_mode || provider;
+      $('controlSummary').textContent = [`${t('hubLabel')} ${hub}`, `${t('execShort')} ${executor}`, lane, syncSummary()].join(' · ');
+    }
     const warning = $('laneWarning');
-    warning.hidden = !stats?.warning;
+    warning.hidden = !(stats?.quick_ratio_pct > 60);
     if (!warning.hidden) {
       warning.textContent = t('laneWarning').replace('{pct}', stats.quick_ratio_pct);
       warning.title = t('laneWarningHelp');
@@ -261,12 +284,7 @@
 
   async function switchLane(lane) {
     if (lanePending || !hubOnline || !state?.can_switch_lane) return;
-    const picker = $('lanePicker');
-    if (lane === state.lane) {
-      picker.open = false;
-      picker.querySelector('summary').focus();
-      return;
-    }
+    if (lane === state.lane) return;
     lanePending = true;
     renderLane();
     try {
@@ -280,8 +298,6 @@
         signal: AbortSignal.timeout(8000),
       });
       state = {...state, lane: result.lane};
-      picker.open = false;
-      picker.querySelector('summary').focus();
       hubChannel?.postMessage('changed');
     } catch {
       showToast(t('laneSwitchFailed'));
@@ -432,8 +448,11 @@
     const nodes = state?.orbit?.nodes || [];
     const pending = (state?.decisions || []).filter(d => d.status === 'pending');
     const running = (state?.tasks || []).filter(tk => tk.status === 'in_progress' || tk.status === 'review');
-    const roles = state?.config?.roles || {};
     const ro = !!state?.read_only_client;
+    const badge = $('pendingDecisionBadge');
+    badge.hidden = pending.length === 0;
+    badge.textContent = t('decisionCount').replace('{n}', pending.length);
+    badge.title = t('popoverPending').replace('{n}', pending.length);
 
     // Compact 3-dot pill in the topbar
     $('menuBarSummary').innerHTML = nodes.map(n => {
@@ -483,19 +502,12 @@
       decEl.hidden = true;
     }
 
-    // Active running tasks with charge-bar background
     $('popoverTasks').innerHTML = running.length
-      ? running.slice(0, 5).map(tk => {
-          const color = roles[tk.owner]?.color || '#22d3ee';
-          const pct = Math.max(8, Math.min(100, Number(tk.progress) || 50));
-          return `
-            <button type="button" class="popover-task-row" style="--row-color:${esc(color)}" data-inspect-task="${esc(tk.task_id)}">
-              <i class="charge-bg" style="width:${pct}%"></i>
-              <span class="popover-task-title">${esc(tk.title)}</span>
-              <b class="popover-task-pct">${pct}%</b>
-            </button>
-          `;
-        }).join('')
+      ? running.slice(0, 5).map(tk => `
+          <button type="button" class="popover-task-row" data-inspect-task="${esc(tk.task_id)}">
+            <span class="popover-task-title">${esc(tk.title)}</span>
+            ${taskBadge(tk)}
+          </button>`).join('')
       : `<p class="empty-note" style="margin:0">${t('popoverNoTasks')}</p>`;
   }
 
@@ -538,13 +550,39 @@
     $('statusFilters').innerHTML = statusSpecs.map(([val, lbl]) =>
       `<button type="button" data-status-chip="${val}" aria-pressed="${filterStatus === val}">${esc(lbl)}</button>`
     ).join('');
-
-    const nodes = state?.orbit?.nodes || [];
-    $('roleFilters').innerHTML = [
-      `<button type="button" data-filter-chip="" aria-pressed="${filterRole === ''}">${t('filterAll')}</button>`,
-      ...nodes.map(n => `<button type="button" data-filter-chip="${esc(n.id)}" aria-pressed="${filterRole === n.id}">${esc(n.name)}</button>`),
-    ].join('');
   }
+
+  function elapsedSeconds(start, end) {
+    const seconds = Math.floor((end - Date.parse(start)) / 1000);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  }
+
+  function duration(seconds) {
+    if (seconds === null) return '—';
+    const hours = Math.floor(seconds / 3600);
+    return `${hours ? hours + 'h ' : ''}${Math.floor(seconds / 60) % 60}m ${seconds % 60}s`;
+  }
+
+  function taskBadge(task) {
+    const running = task.status === 'in_progress';
+    const key = { in_progress: 'taskRunning', review: 'statusReview', done: 'statusDone', blocked: 'statusBlocked' }[task.status];
+    const label = key ? t(key) : task.status;
+    const prefix = t(running ? 'taskElapsed' : task.status === 'done' ? 'taskTotal' : 'taskDuration');
+    const seconds = elapsedSeconds(task.created_at, running ? Date.now() : Date.parse(task.updated_at));
+    const timer = running ? `data-start="${esc(task.created_at)}"` : '';
+    return `<span class="badge" data-status="${esc(task.status)}" data-slow="${running && seconds > 300}">
+      ${esc(label)} · ${prefix} <time ${timer}>${duration(seconds)}</time></span>`;
+  }
+
+  setInterval(() => {
+    if (document.hidden) return;
+    const now = Date.now();
+    document.querySelectorAll('time[data-start]').forEach(el => {
+      const seconds = elapsedSeconds(el.dataset.start, now);
+      el.textContent = duration(seconds);
+      el.parentElement.dataset.slow = String(seconds > 300);
+    });
+  }, 1000);
 
   function renderTasks() {
     const roles = state?.config?.roles || {};
@@ -552,7 +590,7 @@
     const ro = !!state?.read_only_client;
     const tasks = (state?.tasks || []).filter(task => {
       if (filterStatus !== 'all' && task.status !== filterStatus) return false;
-      if (filterRole && task.owner !== filterRole) return false;
+      if (['@hub', '@executor', '@advisor'].includes(q)) return q === `@${task.owner}`;
       if (q && !`${task.title} ${task.project} ${task.notes} ${task.task_id}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -561,13 +599,6 @@
       $('tasksList').innerHTML = `<p class="empty-note">${t('tasksEmpty')}</p>`;
       return;
     }
-
-    const statusLabel = s => ({
-      in_progress: t('statusInProgress'),
-      review: t('statusReview'),
-      done: t('statusDone'),
-      blocked: t('statusBlocked'),
-    }[s] || s);
 
     const stageLabel = s => ({
       intake: t('stageIntake'),
@@ -580,17 +611,15 @@
     $('tasksList').innerHTML = tasks.map(task => {
       const rInfo = roles[task.owner] || {};
       const color = rInfo.color || '#22d3ee';
-      const pct = Math.max(0, Math.min(100, Number(task.progress) || 50));
       const canMutate = !ro && !state.is_demo && task.status !== 'done';
       return `
         <article class="task-row" style="--task-color:${esc(color)}">
-          <div class="task-charge-strip" style="width:${pct}%"></div>
           <div class="task-top">
             <div class="task-title-wrap">
               <span class="task-dot"></span>
               <span class="task-title">${esc(task.title)}</span>
             </div>
-            <span class="badge" data-status="${esc(task.status)}">${esc(statusLabel(task.status))} · ${pct}%</span>
+            ${taskBadge(task)}
           </div>
           <div class="task-meta">
             <span>${esc(task.task_id)}</span>
@@ -627,7 +656,7 @@
         <span>${esc(roles[task.owner]?.name || task.owner)}</span>
         <span>${esc(task.project)}</span>
         <span>${esc(task.track)}</span>
-        <span>${task.progress ?? 0}%</span>
+        ${taskBadge(task)}
       </div>
       ${task.notes ? `<p style="font-size:13px;line-height:1.5;margin:0 0 12px">${esc(task.notes)}</p>` : ''}
       <h3 style="font-size:12px;color:var(--ink-3);margin:0 0 8px">${t('detailEvents')}</h3>
@@ -687,13 +716,10 @@
       }
     }
 
-    const budget = state?.routing?.gate_budget;
-    $('gatesBudget').textContent = budget?.limit == null
-      ? t('gatesBudget').replace('{used}', budget?.used ?? 0)
-      : `${budget.used ?? 0}/${budget.limit}`;
     const gates = state?.gates || [];
+    $('gatesBudget').textContent = t('gatesBudget').replace('{used}', state.gate_count ?? gates.length);
     $('gatesFeed').innerHTML = gates.length
-      ? gates.slice(0, 8).map(g => `
+      ? gates.map(g => `
           <li>
             <div class="feed-meta">
               <span>${esc(g.gate)}</span>
@@ -705,33 +731,51 @@
       : `<li class="empty-note">${t('gatesEmpty')}</li>`;
   }
 
+  let roleSignature;
   function renderRoleCustomizer() {
     const roles = state?.config?.roles || {};
     const form = $('rolesForm');
-    if (form.dataset.bound === '1' && document.activeElement?.closest('#rolesForm')) return;
+    const locked = !!state.config?.hub_switch;
+    const disabled = state.read_only_client || state.is_demo;
+    $('saveRolesBtn').disabled = !!disabled;
+    // Keep unsaved edits through polling and language changes.
+    const signature = JSON.stringify([roles, locked, disabled, i18n.getLang()]);
+    if (roleSignature === signature) return;
+    const draft = form.dataset.dirty ? new FormData(form) : null;
+    roleSignature = signature;
     form.innerHTML = ['hub', 'executor', 'advisor'].map(id => {
       const r = roles[id] || {};
+      const field = (key, label, type = 'text') => {
+        const name = `${id}_${key}`;
+        const value = draft?.get(name) ?? r[key] ?? '';
+        return `<label>${t(label)}<input type="${type}" name="${name}" value="${esc(value)}" ${disabled ? 'disabled' : ''}></label>`;
+      };
       return `
         <div class="role-edit-card">
           <div class="quota-name">
             <span class="role-orb" style="background:${esc(r.color || '#3B82F6')}"></span>
             <strong>${id.toUpperCase()}</strong>
           </div>
-          <label>${t('fieldName')}<input name="${id}_name" value="${esc(r.name || id)}"></label>
-          <label>${t('fieldProvider')}<input name="${id}_provider" ${state.hub_provider && ['hub','executor'].includes(id) ? 'readonly' : ''} value="${esc(r.provider || '')}"></label>
+          ${field('name', 'fieldName')}
+          ${field('role_zh', 'roleZh')}
+          ${field('role_en', 'roleEn')}
+          ${field('color', 'roleColor', 'color')}
+          ${locked && id !== 'advisor' ? '' : field('provider', 'fieldProvider') + field('model', 'fieldModel')}
         </div>
       `;
     }).join('');
-    form.dataset.bound = '1';
   }
 
   function renderStatusBar() {
-    const pill = $('statusPill');
+    const pill = $('menuBarBtn');
     const demoBtn = $('demoToggle');
     const isDemo = !!state?.is_demo;
     const ro = !!state?.read_only_client;
-    pill.dataset.mode = isDemo ? 'demo' : 'live';
-    $('statusText').textContent = isDemo ? t('statusDemo') : t('statusLive');
+    const mode = hubOnline === false ? 'offline' : !state ? 'connecting' : isDemo ? 'demo' : 'live';
+    const status = t({offline: 'statusOffline', connecting: 'statusConnecting', demo: 'statusDemo', live: 'statusLive'}[mode]);
+    pill.dataset.mode = mode;
+    pill.title = `${status} · ${t('btnMenuBar')} (M)`;
+    pill.setAttribute('aria-label', pill.title);
     $('readOnlyPill').hidden = !ro;
     $('newTaskBtn').hidden = ro;
     demoBtn.disabled = ro;
@@ -752,6 +796,7 @@
     renderFeeds();
     renderRoleCustomizer();
     orbitScene.update(state?.orbit);
+    positionOpenPopovers();
   }
 
   function renderUsageActivity(data) {
@@ -775,14 +820,14 @@
       failed: 'usageFailed', timeout: 'usageTimeout', verification_failed: 'usageVerificationFailed',
     };
     $('usageRuns').innerHTML = runs.map(run => {
-      const windowLabel = { 300: '5h', 10080: '7d' }[run.window];
+      const change = [['300', '5h'], ['10080', '7d']].map(([key, label]) => {
+        const pct = run.windows?.[key];
+        return `${label} ${Number.isFinite(pct) ? number.format(pct) + '%' : '—'}`;
+      }).join(' · ');
       const model = [run.model || run.provider, run.effort].filter(Boolean).join(' · ');
-      const change = Number.isFinite(run.observed_change_pct)
-        ? `${number.format(run.observed_change_pct)}%` : '—';
       return `<tr>
         <td>${esc(run.run_id || '—')}</td>
         <td>${esc(model || '—')}</td>
-        <td>${esc(windowLabel || (run.window !== 'unknown' && run.window) || '—')}</td>
         <td>${esc(change)}</td>
         <td>${esc(results[run.result] ? t(results[run.result]) : run.result || '—')}</td>
       </tr>`;
@@ -796,6 +841,8 @@
       if (request !== usageRequest) return;
       renderUsageActivity(data);
       const hasData = (data.series || []).length > 0 && (data.totals?.total || 0) > 0;
+      const unmetered = !data.is_demo && !data.totals?.hub;
+      $('hubMeterNote').hidden = !unmetered;
       $('usageEmpty').hidden = hasData;
       $('usageCharts').hidden = !hasData;
       if (!hasData) return;
@@ -813,17 +860,16 @@
         advisor: roles.advisor?.name || 'Advisor',
       };
 
-      let angle = -Math.PI / 2;
-      const arcs = ids.map(id => {
-        const sweep = 2 * Math.PI * (data.shares[id] || 0);
-        const start = angle;
-        angle += sweep;
-        if (sweep < 0.01) return '';
-        const trim = Math.min(sweep * 0.4, 0.05);
-        const a0 = start + trim;
-        const a1 = angle - trim;
-        const pt = a => `${(100 + 80 * Math.cos(a)).toFixed(2)} ${(100 + 80 * Math.sin(a)).toFixed(2)}`;
-        return `<path d="M ${pt(a0)} A 80 80 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${pt(a1)}" fill="none" stroke="${colors[id]}" stroke-width="18" stroke-linecap="round"/>`;
+      const measured = ids.filter(id => data.totals[id] > 0);
+      const total = measured.reduce((sum, id) => sum + data.totals[id], 0);
+      const share = id => total ? (data.totals[id] || 0) / total : 0;
+      let offset = 0;
+      const arcs = measured.map(id => {
+        const pct = share(id) * 100;
+        const arc = `<circle cx="100" cy="100" r="80" pathLength="100" fill="none" stroke="${esc(colors[id])}"
+          stroke-width="18" stroke-dasharray="${pct} ${100 - pct}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"/>`;
+        offset += pct;
+        return arc;
       }).join('');
 
       $('donutWrap').innerHTML = `
@@ -836,8 +882,10 @@
         <div class="legend-list">
           ${ids.map(id => `
             <div class="legend-row">
-              <span><i style="background:${colors[id]}"></i>${esc(names[id])}</span>
-              <b>${compact(data.totals[id])} (${((data.shares[id] || 0) * 100).toFixed(1)}%)</b>
+              <span><i style="background:${esc(colors[id])}"></i>${esc(names[id])}</span>
+              ${id === 'hub' && unmetered
+                ? `<b class="unmetered">${t('unmetered')}</b>`
+                : `<b>${compact(data.totals[id])} (${(share(id) * 100).toFixed(1)}%)</b>`}
             </div>
           `).join('')}
         </div>
@@ -856,7 +904,7 @@
         const segs = ids.map(id => {
           const h = 170 * (r[id] || 0) / maxVal;
           y -= h;
-          return h > 0.5 ? `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, h - 1).toFixed(1)}" rx="2" fill="${colors[id]}"/>` : '';
+          return h > 0.5 ? `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, h - 1).toFixed(1)}" rx="2" fill="${esc(colors[id])}"/>` : '';
         }).join('');
         return `<g>${segs}<text x="${x.toFixed(1)}" y="208" text-anchor="middle">${esc(r.label)}</text></g>`;
       }).join('');
@@ -910,13 +958,13 @@
     const isAction = raw.startsWith('>');
     const needle = (isAction ? raw.slice(1) : raw).trim();
     const actions = [
-      ['> Toggle Menu-Bar HUD (M)', () => toggleMenuBar()],
-      ['> Toggle Demo / Live Mode (D)', () => $('demoToggle').click()],
-      ['> Switch Theme (T)', () => $('themeBtn').click()],
-      ['> Open iPad / LAN Supervision', () => openLanModal()],
-      ['> Open Fullscreen 3D Orbit', () => window.open('/orbit', '_blank')],
-      ...($('popoverCalibrate').hidden ? [] : [['> Calibrate Role Quota', () => $('quotaDialog').showModal()]]),
-      ['> New Task (N)', () => $('newTaskDialog').showModal()],
+      [`> ${t('btnMenuBar')} (M)`, () => toggleMenuBar()],
+      ...($('demoToggle').disabled ? [] : [[`> ${t('toggleMode')} (D)`, () => $('demoToggle').click()]]),
+      [`> ${t('btnTheme')} (T)`, () => $('themeBtn').click()],
+      [`> ${t('btnLan')}`, () => openLanModal()],
+      [`> ${t('popoverOpenFull')}`, () => window.open('/orbit', '_blank')],
+      ...($('popoverCalibrate').hidden ? [] : [[`> ${t('modalQuota')}`, () => $('quotaDialog').showModal()]]),
+      ...($('newTaskBtn').hidden ? [] : [[`> ${t('btnNewTask')} (N)`, () => $('newTaskDialog').showModal()]]),
     ];
     const tasks = (state?.tasks || []).map(tk => [`${tk.task_id} · ${tk.title}`, () => openTaskDetail(tk.task_id)]);
     const pool = isAction ? actions : [...tasks, ...actions];
@@ -926,11 +974,34 @@
       : `<p class="empty-note">${t('cmdNoMatch')}</p>`;
   }
 
-  function toggleMenuBar(force) {
-    const pop = $('menuBarPopover');
-    const open = force !== undefined ? force : pop.hidden;
-    pop.hidden = !open;
-    $('menuBarBtn').setAttribute('aria-expanded', String(open));
+  function positionPopover(triggerEl, popoverEl) {
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const width = Math.min(408, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(triggerRect.right - width, window.innerWidth - width - 12));
+    const top = Math.max(0, Math.min(triggerRect.bottom + 8, window.innerHeight - 120));
+    Object.assign(popoverEl.style, {
+      position: 'fixed', width: `${width}px`, left: `${left}px`, top: `${top}px`,
+      maxHeight: `min(calc(100vh - 80px), ${window.innerHeight - top - 12}px)`,
+    });
+  }
+
+  const popovers = [[$('menuBarBtn'), $('menuBarPopover')], [$('moreBtn'), $('moreMenu')]];
+  function positionOpenPopovers() {
+    for (const [trigger, popover] of popovers) {
+      if (!popover.hidden) positionPopover(trigger, popover);
+    }
+  }
+
+  function setPopover(active) {
+    for (const [trigger, popover] of popovers) {
+      popover.hidden = trigger !== active;
+      trigger.setAttribute('aria-expanded', String(!popover.hidden));
+    }
+    positionOpenPopovers();
+  }
+
+  function toggleMenuBar(force = $('menuBarPopover').hidden) {
+    setPopover(force ? $('menuBarBtn') : null);
   }
 
   async function refresh() {
@@ -955,8 +1026,7 @@
         hubOnline = false;
         renderHub();
       }
-      $('statusPill').dataset.mode = 'offline';
-      $('statusText').textContent = t('statusOffline');
+      renderStatusBar();
       orbitScene.offline();
     } finally {
       clearTimeout(deadline);
@@ -985,11 +1055,18 @@
     if (button) void switchLane(button.dataset.lane);
   });
   hubChannel?.addEventListener('message', () => void refresh());
-  $('menuBarBtn').onclick = e => { e.stopPropagation(); toggleMenuBar(); };
+  window.addEventListener('resize', positionOpenPopovers);
+  for (const [trigger, popover] of popovers) {
+    trigger.onclick = () => setPopover(popover.hidden ? trigger : null);
+  }
   document.addEventListener('click', e => {
-    if (!$('menuBarPopover').hidden && !e.target.closest('.menubar-wrap')) toggleMenuBar(false);
+    if (!e.target.closest('.menubar-wrap, .more-menu') || e.target.closest('#moreMenu button')) setPopover(null);
   });
-  $('popoverRefresh').onclick = () => { refresh(); showToast(t('statusLive')); };
+  $('pendingDecisionBadge').onclick = () => {
+    document.querySelector('[data-tab="overview"]').click();
+    $('decisionsPanel').scrollIntoView({behavior: 'smooth', block: 'center'});
+  };
+  $('popoverRefresh').onclick = () => refresh();
   $('popoverCalibrate').onclick = () => { toggleMenuBar(false); $('quotaDialog').showModal(); };
 
   $('lanBtn').onclick = openLanModal;
@@ -1010,7 +1087,6 @@
     document.documentElement.dataset.theme = next;
     localStorage.setItem('tribody-theme', next);
   };
-  $('refreshBtn').onclick = () => refresh();
   $('agyToggle').onclick = async () => {
     const toggle = $('agyToggle');
     if (!state?.can_configure_antigravity || state.is_demo || state.read_only_client || toggle.disabled) return;
@@ -1088,14 +1164,13 @@
     renderFilters();
     renderTasks();
   };
-  $('roleFilters').onclick = e => {
-    const b = e.target.closest('[data-filter-chip]');
-    if (!b) return;
-    filterRole = b.dataset.filterChip;
+  window.addEventListener('tribody-filter-role', e => {
+    filterStatus = 'all';
+    filterQuery = $('taskSearch').value = e.detail ? `@${e.detail}` : '';
     renderFilters();
     renderTasks();
-  };
-  window.addEventListener('tribody-filter-role', e => { filterRole = e.detail || ''; renderFilters(); renderTasks(); });
+    $('taskSearch').focus();
+  });
   $('taskSearch').oninput = e => { filterQuery = e.target.value; renderTasks(); };
 
   document.addEventListener('click', async e => {
@@ -1173,23 +1248,32 @@
     await refresh();
   };
 
-  $('copyPromptBtn').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText($('starterPromptBox').value);
-      $('copyPromptBtn').textContent = t('copied');
-      setTimeout(() => { $('copyPromptBtn').textContent = t('copyPrompt'); }, 1800);
-    } catch {}
+  $('rolesForm').oninput = e => {
+    e.currentTarget.dataset.dirty = '1';
+    if (e.target.type === 'color') {
+      e.target.closest('.role-edit-card').querySelector('.role-orb').style.background = e.target.value;
+    }
   };
-
-  $('saveRolesBtn').onclick = async () => {
-    const fd = new FormData($('rolesForm'));
+  $('rolesForm').onsubmit = async e => {
+    e.preventDefault();
+    if (!state || state.read_only_client || state.is_demo) return;
+    const form = $('rolesForm');
+    const fd = new FormData(form);
     const roles = {};
     for (const id of ['hub', 'executor', 'advisor']) {
-      roles[id] = { name: String(fd.get(`${id}_name`) || id).trim(), provider: String(fd.get(`${id}_provider`) || '').trim() };
+      roles[id] = {};
+      for (const field of ['name', 'role_zh', 'role_en', 'color', 'provider', 'model']) {
+        const key = `${id}_${field}`;
+        if (fd.has(key)) roles[id][field] = fd.get(key).trim() || (field === 'name' ? id : '');
+      }
     }
-    await api('/api/config', { method: 'POST', body: JSON.stringify({ roles }) });
-    showToast(t('saved'));
-    await refresh();
+    try {
+      await api('/api/config', { method: 'POST', body: JSON.stringify({ roles }) });
+      delete form.dataset.dirty;
+      roleSignature = null;
+      showToast(t('saved'));
+      await refresh();
+    } catch (error) { showToast(error.message); }
   };
 
   // Keyboard shortcuts
@@ -1203,7 +1287,12 @@
       else $('cmdBtn').click();
       return;
     }
-    if (key === 'escape') { toggleMenuBar(false); return; }
+    if (key === 'escape') {
+      const open = popovers.find(([, popover]) => !popover.hidden);
+      setPopover(null);
+      open?.[0].focus();
+      return;
+    }
     if (document.querySelector('dialog[open]') || e.target.closest('input,textarea,select')) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (key === 'm') { e.preventDefault(); toggleMenuBar(); }

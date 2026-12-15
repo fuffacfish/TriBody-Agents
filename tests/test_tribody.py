@@ -676,6 +676,23 @@ if (-not $failed) { throw "Empty stubs must fail" }
         dummy.client_address = ("127.0.0.1", 54321)
         self.assertTrue(dummy._is_loopback())
 
+    def test_recent_runs_limit_and_latest_window(self) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        for index in range(14):
+            at = (now - dt.timedelta(minutes=index)).isoformat()
+            self.store.record_scheduler(dict(run_id=f"RUN-{index}", phase="after", at=at,
+                                             window=300, observed_change_pct=index))
+        self.store.record_scheduler(dict(run_id="RUN-0", phase="after", at=at,
+                                         window="300", observed_change_pct=99))
+        self.store.record_scheduler(dict(run_id="RUN-0", phase="after", at=at,
+                                         window="10080", observed_change_pct=1))
+        app = TriBodyApp(self.data_dir)
+        runs = app.tokens()["activity"]["recent_runs"]
+        self.assertEqual([r["run_id"] for r in runs], [f"RUN-{i}" for i in range(12)])
+        self.assertEqual(runs[0]["windows"], {"300": 0, "10080": 1})
+        self.assertEqual(runs[1]["windows"], {"300": 1, "10080": None})
+        self.assertEqual(runs[0]["at"], now.isoformat())
+
     def test_http_server_endpoints_and_pwa_assets(self) -> None:
         past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat()
         now = utc_now()
@@ -687,8 +704,10 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.store.append_gate({"at": now, "reason": "PRIVATE REASON"})
         self.store.append_gate({"at": past})
         run = dict(run_id="RUN-1", provider="Codex", model="gpt-6.2-sol", complexity="normal",
-                   effort="medium", window="300", observed_change_pct=1.2, result="done_unverified", at=now)
-        self.store.record_scheduler(dict(run, phase="after", brief="PRIVATE SCHEDULER BRIEF"))
+                   effort="medium", result="done_unverified", at=now)
+        self.store.record_scheduler(dict(run, phase="after", window="300", observed_change_pct=1.2,
+                                         brief="PRIVATE SCHEDULER BRIEF"))
+        self.store.record_scheduler(dict(run, phase="after", window="10080", observed_change_pct=0.3))
         self.store.record_scheduler(dict(run, phase="before", run_id="RUN-2"))
         app = TriBodyApp(self.data_dir, demo_mode=False, listen_host="0.0.0.0", listen_port=8765, read_only_lan=True)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
@@ -709,7 +728,8 @@ if (-not $failed) { throw "Empty stubs must fail" }
                 self.assertFalse(usage["is_demo"])
                 self.assertEqual(usage["totals"]["total"], 0)
                 self.assertEqual(usage["activity"], {
-                    "dispatches": 1, "quick_fixes": 1, "consults": 1, "recent_runs": [run],
+                    "dispatches": 1, "quick_fixes": 1, "consults": 1,
+                    "recent_runs": [dict(run, windows={"300": 1.2, "10080": 0.3})],
                 })
             with urllib.request.urlopen(f"{base}/api/tokens?days=7&demo=1", timeout=5) as resp:
                 usage = json.load(resp)

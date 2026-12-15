@@ -82,13 +82,6 @@
           <button type="button" class="orbit-close" aria-label="Close">×</button>
           <div class="orbit-card-content" aria-live="polite"></div>
         </aside>
-        <details class="orbit-events">
-          <summary>
-            <strong data-i18n="orbitActiveLog"></strong>
-            <span class="orbit-telemetry" hidden></span>
-          </summary>
-          <ol></ol>
-        </details>
       `;
 
       const $ = s => root.querySelector(s);
@@ -840,33 +833,12 @@
         `;
       }
 
-      function renderEvents() {
-        const list = $('.orbit-events ol');
-        const evs = state?.events || [];
-        if (!evs.length) {
-          list.innerHTML = `<li><span class="empty-note">${t('dispatchesEmpty')}</span></li>`;
-          return;
-        }
-        list.innerHTML = evs.map(ev => {
-          const sName = models[ev.source]?.name || ev.source;
-          const tName = models[ev.target]?.name || ev.target;
-          return `<li>
-            <span class="route-tag">${esc(sName)} → ${esc(tName)}</span>
-            <span>${esc(ev.summary || ev.kind)}</span>
-            <small>${esc(ev.status)} · ${esc((ev.at || '').slice(11, 19))}</small>
-          </li>`;
-        }).join('');
-      }
-
       function renderLabels() {
         const lang = i18n.getLang();
         root.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
         $('.orbit-info').setAttribute('aria-label', t('orbitHelp'));
         $('[data-action="pause"]').textContent = t(paused ? 'orbitResume' : 'orbitPause');
         demoBadge.hidden = !state?.is_demo;
-        const telemetry = $('.orbit-telemetry');
-        telemetry.hidden = !state || offline;
-        telemetry.textContent = t(state?.is_demo ? 'orbitDemoMark' : 'orbitLiveMark');
         syncEl.textContent = offline
           ? t('statusOffline')
           : state?.server_time
@@ -892,7 +864,6 @@
         }
         if (labelsChanged) measureNodeSizes();
         renderDetail();
-        renderEvents();
         invalidate();
       }
 

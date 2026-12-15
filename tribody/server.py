@@ -191,6 +191,7 @@ class TriBodyApp:
                 "sessions": self.store.get_sessions() + auto_sessions,
                 "antigravity": agy,
                 "dispatches": self.store.get_dispatches(limit=24),
+                "gate_count": len(gates),
                 "gates": list(reversed(gates[-20:])),
                 "scheduler_recent": scheduler_recent(self.store.scheduler_history()),
             }
@@ -256,13 +257,28 @@ class TriBodyApp:
         cutoff = now - days * 86400
         after = [row for row in reversed(self.store.scheduler_history()) if row.get("phase") == "after"]
         after.sort(key=lambda row: stamp(row.get("at")), reverse=True)
-        fields = ("run_id", "provider", "model", "complexity", "effort", "window",
-                  "observed_change_pct", "result", "at")
+        fields = ("run_id", "provider", "model", "complexity", "effort", "result", "at")
+        runs = {}
+        for row in after:
+            run_id = row.get("run_id")
+            if not run_id:
+                continue
+            if run_id not in runs:
+                if len(runs) >= 12:
+                    continue
+                runs[run_id] = {key: row.get(key) for key in fields}
+                runs[run_id]["windows"] = {}
+            # Newest observation wins, including an explicitly unknown value.
+            window = str(row.get("window"))
+            if window in ("300", "10080"):
+                runs[run_id]["windows"].setdefault(window, row.get("observed_change_pct"))
+        for run in runs.values():
+            run["windows"] = {"300": None, "10080": None, **run["windows"]}
         result["activity"] = {
             "dispatches": counts["task_count"],
             "quick_fixes": counts["quick_count"],
             "consults": sum(cutoff <= stamp(row.get("at")) <= now for row in self.store.get_gates(limit=None)),
-            "recent_runs": [{key: row.get(key) for key in fields} for row in after[:12]],
+            "recent_runs": list(runs.values()),
         }
         return result
 
