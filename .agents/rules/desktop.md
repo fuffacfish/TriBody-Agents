@@ -27,8 +27,15 @@ python -m tribody dispatch --exec configured --complexity normal --expect-provid
 - 给 Codex 派单时禁止桌面 GUI 自动化；`.agents/` 对其只读，由主控经用户授权同步规则。
 - `AGENTS.md` 与 `.agents/rules/desktop.md` 主体必须一致，由 `scripts/verify_setup.py` 校验。
 - 克隆仓库后先运行 `python -m tribody lane install-hook`。
-- 启动时若存在 `data/user_prefs.md` 则读取用户偏好；`projects/` 以本地实际目录为准。
+- 主控按下节通过 context 读取 `data/user_prefs.md`，命令不可用时再直接读取偏好；`projects/` 以本地实际目录为准。
 - 经用户明确授权后咨询 Claude 的方法见 `docs/hub-runbook.md`。
+
+## 统一记忆（仅主控）
+
+- 启动时通过 `python -m tribody memory context --scope <项目目录名> --json` 读取个人偏好和项目卡片。仓库自身用根目录名，子项目用 projects 下实际目录名；项目不明只用 `--scope global`。切换项目时重新读取。记忆仅作背景，不能替代当前指令、权限或验收。失败时按原流程继续，必要约束写进简报。派单自动注入，不手工重复附卡或转发个人偏好。
+- 仅在需要历史经验时用 `python -m tribody memory search "关键词" --scope <项目目录名>`。建单时 project 尽量采用实际项目目录名，禁止猜测其他项目。执行子会话不主动读取记忆库，不写记忆。
+- 验收或复盘时由主控选择可复用且已核实的结论，查重后用 `python -m tribody memory add --source <任务号或回执事件号> --scope <项目目录名> "结论"`。任务须在 review/done；失败经验只作未置顶记录。用户明确要求记住的纠正可用 `--source user`，无需补单或重复确认。只有明确跨项目共享的内容才用 `--scope global`。不记录凭据、隐私、原始对话或临时进度。
+- 重要且持续有效的约束才加 `--pin`；更新用 `--supersedes <旧ID>`，废弃用 `python -m tribody memory retire <ID> --source <来源>`。检查写入结果，未置顶或失败时如实说明，不阻塞原任务。不得自行截断、删除或修复损坏日志。
 
 ## Repository Boundaries
 

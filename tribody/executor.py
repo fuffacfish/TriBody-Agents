@@ -13,10 +13,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from . import deepseek
+from . import deepseek, memory
 from .store import TriBodyStore, utc_now
 from .providers import agy_path, plan, pools
-from .scheduler import quota_windows, window_cost
+from .scheduler import infer_complexity, quota_windows, window_cost
 from .verify import create_receipt, verify_receipt
 
 DEFAULT_EXECUTOR_CFG: dict[str, Any] = {
@@ -128,6 +128,7 @@ def dispatch_to_executor(
     brief = prompt
     requested = "DeepSeek" if executor_name == "deepseek" else executor_name.title()
     mode = None
+    task = None
     if config.get("hub_switch") or executor_name == "deepseek":
         if executor_name not in ("codex", "gemini", "deepseek", "auto", "configured"):
             raise ValueError("Unsupported executor")
@@ -149,6 +150,12 @@ def dispatch_to_executor(
     managed = mode == "DeepSeek" or (config.get("hub_switch") and executor_name == "codex"
                and isinstance(template, list) and "exec" in template)
     selection = None
+    card, memory_meta = ("", {})
+    if mode != "DeepSeek" and executor_name in ("codex", "gemini"):
+        card, memory_meta = memory.background(store, task, workspace, task_id)
+        if card and os.name == "nt" and len(subprocess.list2cmdline([prompt + card]).encode("utf-16-le")) > 60000:
+            card, memory_meta = "", {"memory_warning": "memory skipped (command length)"}
+        prompt += card
     if managed:
         if task:
             brief = task["title"] + "\n" + brief
@@ -167,7 +174,9 @@ def dispatch_to_executor(
             from .quota_policy import refresh_for_dispatch
             if refresh_for_dispatch(store, config, mode, readings):
                 readings = pools(store, config)
-        selection = plan(config, readings, store.scheduler_history(), brief, mode, complexity, model, effort, confirm_low_quota)
+        if card and not complexity:
+            complexity = infer_complexity(brief)
+        selection = plan(config, readings, store.scheduler_history(), brief + card, mode, complexity, model, effort, confirm_low_quota)
         provider = selection["provider"]
         executor_name = provider.lower()
         quota = readings[provider]
@@ -193,16 +202,17 @@ def dispatch_to_executor(
             "dry_run": True,
             "executor": executor_name,
             "workspace": str(workspace),
-            "argv": argv,
+            "argv": [part.replace(card, "[memory redacted]") for part in argv] if card else argv,
+            **memory_meta,
             "selection": selection,
             "hint": "Dry-run only. Add --run to actually execute this command.",
         }
 
     if selection and expect_provider and provider != expect_provider:
-        return {"ok": False, "state": "provider_changed", "selection": selection}
+        return {"ok": False, "state": "provider_changed", "selection": selection, **memory_meta}
     if selection and not selection["allowed"]:
         return {"ok": False, "state": "quota_confirmation_required", "selection": selection,
-                "error": selection["reason"]}
+                "error": selection["reason"], **memory_meta}
 
     key = deepseek.read_api_key() if executor_name == "deepseek" else None
     if executor_name == "deepseek" and not key:
@@ -262,7 +272,7 @@ def dispatch_to_executor(
                                     "at": utc_now(), "policy_version": selection["policy_version"],
                                     "complexity": selection["complexity"], "model": selection["model"],
                                     "effort": selection["effort"], "window": window,
-                                    "estimate_pct": selection["estimate_pct"].get(window), **sample})
+                                    "estimate_pct": selection["estimate_pct"].get(window), **sample, **memory_meta})
 
     # State 1: queued -> running
     states = ["queued", "running"]
@@ -299,6 +309,7 @@ def dispatch_to_executor(
             "run_id": run_id,
             "task_id": task_id,
             "pid": proc.pid,
+            **memory_meta,
             "state": "running",
             "states": states,
             "log_file": f"runs/{log_path.name}",
@@ -326,7 +337,7 @@ def dispatch_to_executor(
         if key:
             combined = combined.replace(key, "[REDACTED]")
         tokens = extract_tokens_used(combined)
-        log_body = _truncate_bytes(combined, max_log)
+        log_body = _truncate_bytes(memory.redact_echo(combined, card), max_log)
         final_state = "done_unverified" if proc.returncode == 0 else "failed"
     except OSError as exc:
         log_body = "DSH launch failed" if key else str(exc)
@@ -336,7 +347,8 @@ def dispatch_to_executor(
         err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
         if key:
             out_s, err_s = out_s.replace(key, "[REDACTED]"), err_s.replace(key, "[REDACTED]")
-        log_body = _truncate_bytes(f"TIMEOUT after {eff_timeout}s\n{out_s}\n{err_s}", max_log)
+        combined = f"TIMEOUT after {eff_timeout}s\n{out_s}\n{err_s}"
+        log_body = _truncate_bytes(memory.redact_echo(combined, card), max_log)
     finally:
         if patch_path is not None:
             patch_path.unlink(missing_ok=True)
@@ -456,4 +468,5 @@ def dispatch_to_executor(
         "selection": selection,
         "at": utc_now(),
         **token_warning,
+        **memory_meta,
     }

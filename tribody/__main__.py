@@ -20,6 +20,7 @@ from .executor import dispatch_to_executor, extract_tokens_used
 from .routing import evaluate_routing, reserve_advisor_gate
 from .server import run_server
 from .store import TriBodyStore
+from . import memory
 from .verify import create_receipt, verify_receipt
 
 
@@ -216,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     pv_ck = ver_sub.add_parser("check")
     pv_ck.add_argument("receipt_path")
 
+    memory.register(sub)
     args = parser.parse_args(argv)
     if args.cmd == "probe":
         result = probe_environment()
@@ -256,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     data_dir = resolve_data_dir(args.data_dir)
+    if args.cmd == "memory":
+        return memory.command(TriBodyStore(data_dir, initialize=False), args)
 
     if args.cmd == "init":
         cfg_path = ensure_initialized(data_dir)
