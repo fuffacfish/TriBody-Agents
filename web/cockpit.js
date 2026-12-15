@@ -850,12 +850,26 @@
     };
     $('usageRuns').innerHTML = runs.map(run => {
       const isDeepSeek = run.provider === 'DeepSeek' || /^deepseek/i.test(run.model || '');
-      const change = isDeepSeek
-        ? (i18n.getLang() === 'zh' ? '按量 API' : 'Metered API')
-        : [['300', '5h'], ['10080', '7d']].map(([key, label]) => {
-            const pct = run.windows?.[key];
-            return `${label} ${Number.isFinite(pct) ? number.format(pct) + '%' : '—'}`;
-          }).join(' · ');
+      let change;
+      if (isDeepSeek) {
+        const parts = [];
+        const cost = Number(run.cost_amount);
+        if (run.cost_amount != null && run.cost_amount !== '' && Number.isFinite(cost) && cost >= 0) {
+          const sym = run.currency === 'CNY' ? '¥' : run.currency === 'USD' ? '$' : `${run.currency || ''} `;
+          parts.push(cost > 0 ? `-${sym}${cost.toFixed(2)}` : `<${sym}0.01`);
+        }
+        if (Number.isFinite(run.tokens) && run.tokens > 0) parts.push(`${compact(run.tokens)} tok`);
+        change = parts.length ? parts.join(' · ') : (i18n.getLang() === 'zh' ? '按量 API' : 'Metered API');
+      } else {
+        const windows = [['300', '5h'], ['10080', '7d']].filter(([key]) => Number.isFinite(run.windows?.[key]));
+        if (windows.length) {
+          change = windows.map(([key, label]) => `${label} ${number.format(run.windows[key])}%`).join(' · ');
+        } else if (Number.isFinite(run.tokens) && run.tokens > 0) {
+          change = `${compact(run.tokens)} tok`;
+        } else {
+          change = '—';
+        }
+      }
       const model = [formatModelName(run.model || run.provider), run.effort].filter(Boolean).join(' · ');
       return `<tr>
         <td>${esc(run.run_id || '—')}</td>

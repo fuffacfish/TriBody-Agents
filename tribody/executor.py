@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -63,25 +64,39 @@ def extract_tokens_used(text: str) -> int | None:
     codex = list(re.finditer(
         r"(?m)^[ \t]*tokens used\s*\r?\n\s*([0-9]+(?:,[0-9]{3})*)\s*(?=\Z|^--- STDERR ---$)", text
     ))
-    matches = codex or list(re.finditer(r'(?<!\\)"(?:total_tokens|totalTokens)"\s*:\s*([0-9]+)(?=\s*(?:[,}]|\Z))', text))
-    if not matches:
-        totals = []
-        def usage(obj):
-            a, b = obj.get("input_tokens"), obj.get("output_tokens")
-            if type(a) is int and type(b) is int and min(a, b) >= 0:
-                totals.append(a + b)
-            return obj
-        for line in text.splitlines():
-            try:
-                json.loads(line, object_hook=usage)
-            except (ValueError, RecursionError):
-                continue
-        return sum(totals) or None
-    try:
-        value = int(matches[-1].group(1).replace(",", ""))
-    except ValueError:
-        return None
-    return value if value > 0 else None
+    if codex:
+        try:
+            value = int(codex[-1].group(1).replace(",", ""))
+        except ValueError:
+            return None
+        return value if value > 0 else None
+    dsh = [int(match.group(1)) for match in re.finditer(
+        r'(?<!\\)"totalTokens"\s*:\s*([0-9]+)(?=\s*(?:[,}]|\Z))', text
+    )]
+    if dsh:
+        positive = [value for value in dsh if value > 0]
+        return sum(positive) if positive else None
+    generic = list(re.finditer(r'(?<!\\)"total_tokens"\s*:\s*([0-9]+)(?=\s*(?:[,}]|\Z))', text))
+    if generic:
+        try:
+            value = int(generic[-1].group(1))
+        except ValueError:
+            return None
+        return value if value > 0 else None
+    totals = []
+
+    def usage(obj):
+        a, b = obj.get("input_tokens"), obj.get("output_tokens")
+        if type(a) is int and type(b) is int and min(a, b) >= 0:
+            totals.append(a + b)
+        return obj
+
+    for line in text.splitlines():
+        try:
+            json.loads(line, object_hook=usage)
+        except (ValueError, RecursionError):
+            continue
+    return sum(totals) or None
 
 
 def dispatch_to_executor(
@@ -334,8 +349,23 @@ def dispatch_to_executor(
         except OSError:
             token_warning["token_warning"] = "Could not record usage. Run tokens backfill to retry."
     if selection:
-        after_quota = pools(store, config)[provider]
+        if provider == "DeepSeek":
+            after_quota = deepseek.refresh_balance(store.data_dir)
+        else:
+            after_quota = pools(store, config)[provider]
         after_windows = quota_windows(after_quota, int(config.get("routing", {}).get("quota_stale_after_seconds", 21600)))
+        cost_amount = None
+        cost_currency = None
+        if (provider == "DeepSeek" and quota.get("status") == "ok"
+                and after_quota.get("status") == "ok"
+                and quota.get("currency") == after_quota.get("currency")):
+            try:
+                delta = Decimal(quota["total_balance"]) - Decimal(after_quota["total_balance"])
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                delta = None
+            if delta is not None and delta >= 0:
+                cost_amount = f"{delta:.2f}"
+                cost_currency = after_quota["currency"]
         overlap |= any(s["session_id"].startswith("RUN-") and s["session_id"] != run_id
                        and s.get("updated_at", "") >= started for s in store.get_sessions())
         shared = bool(overlap or after_quota.get("shared_with") or quota.get("shared_with") or
@@ -344,18 +374,22 @@ def dispatch_to_executor(
         for window, before in (selection["windows"] or {"unknown": {}}).items():
             after = after_windows.get(window)
             observed = window_cost(before, after) if refreshed and before and after else None
-            store.record_scheduler({"run_id": run_id, "task_id": task_id, "phase": "after", "provider": provider, "mode": mode,
-                                    "at": utc_now(), "policy_version": selection["policy_version"],
-                                    "complexity": selection["complexity"], "model": selection["model"],
-                                    "effort": selection["effort"], "window": window,
-                                    "before_remaining_pct": before.get("remaining_pct"),
-                                    "estimate_pct": selection["estimate_pct"].get(window),
-                                    "remaining_pct": after["remaining_pct"] if after else None,
-                                    "resets_at": after["resets_at"] if after else None,
-                                    "observed_change_pct": observed,
-                                    "cost_pct": observed if not shared else None,
-                                    "attribution": "shared_account" if shared else "isolated" if observed is not None else "unavailable",
-                                    "result": final_state})
+            record = {"run_id": run_id, "task_id": task_id, "phase": "after", "provider": provider, "mode": mode,
+                      "at": utc_now(), "policy_version": selection["policy_version"],
+                      "complexity": selection["complexity"], "model": selection["model"],
+                      "effort": selection["effort"], "window": window,
+                      "before_remaining_pct": before.get("remaining_pct"),
+                      "estimate_pct": selection["estimate_pct"].get(window),
+                      "remaining_pct": after["remaining_pct"] if after else None,
+                      "resets_at": after["resets_at"] if after else None,
+                      "observed_change_pct": observed,
+                      "cost_pct": observed if not shared else None,
+                      "attribution": "shared_account" if shared else "isolated" if observed is not None else "unavailable",
+                      "result": final_state, "tokens": tokens}
+            if cost_amount is not None:
+                record["cost_amount"] = cost_amount
+                record["currency"] = cost_currency
+            store.record_scheduler(record)
     states.append(final_state)
 
     # Close active satellite & record receipt / failure back to orbit

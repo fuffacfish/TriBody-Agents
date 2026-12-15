@@ -330,6 +330,16 @@ if (-not $failed) { throw "Empty stubs must fail" }
             with self.subTest(text=text):
                 self.assertEqual(extract_tokens_used(text), expected)
 
+    def test_extract_tokens_used_sums_multistep_dsh(self) -> None:
+        text = (
+            '{"type":"step","usage":{"totalTokens":1200}}\n'
+            '{"type":"step","usage":{"totalTokens":800}}\n'
+            '{"type":"step","usage":{"totalTokens":0}}\n'
+        )
+        self.assertEqual(extract_tokens_used(text), 2000)
+        self.assertEqual(extract_tokens_used('{"totalTokens":42}'), 42)
+        self.assertEqual(extract_tokens_used('tokens used\n900\n--- STDERR ---\n{"totalTokens":50}'), 900)
+
     def test_token_add_preserves_daily_totals_and_idempotency(self) -> None:
         day = dt.date.today().isoformat()
         self.store.record_token_day(day, 20, 30, 40)
@@ -692,6 +702,40 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.assertEqual(runs[0]["windows"], {"300": 0, "10080": 1})
         self.assertEqual(runs[1]["windows"], {"300": 1, "10080": None})
         self.assertEqual(runs[0]["at"], now.isoformat())
+
+    def test_tokens_activity_syncs_task_status_and_backfills_logs(self) -> None:
+        done_task = self.store.create_task(title="Done task", owner="executor")
+        self.store.update_task(done_task["task_id"], status="done")
+        failed_task = self.store.create_task(title="Failed task", owner="executor")
+        self.store.update_task(failed_task["task_id"], status="done")
+        review_task = self.store.create_task(title="Review task", owner="executor")
+        now = utc_now()
+        common = {"phase": "after", "provider": "Codex", "model": "gpt-6.2-sol",
+                  "complexity": "normal", "effort": "medium", "window": "300", "at": now}
+        self.store.record_scheduler(dict(common, run_id="RUN-DONE", task_id=done_task["task_id"],
+                                         observed_change_pct=1.0, result="done_unverified"))
+        self.store.record_scheduler(dict(common, run_id="RUN-FAIL", task_id=failed_task["task_id"],
+                                         observed_change_pct=2.0, result="failed"))
+        self.store.record_scheduler(dict(common, run_id="RUN-DIRECT", task_id=review_task["task_id"],
+                                         observed_change_pct=3.0, result="done_unverified",
+                                         tokens=1234, cost_amount="0.11", currency="CNY"))
+        runs_dir = self.data_dir / "runs"
+        runs_dir.mkdir()
+        (runs_dir / "RUN-DONE.log").write_text(
+            '{"type":"step","usage":{"totalTokens":4200}}\n'
+            '{"type":"step","usage":{"totalTokens":800}}\n',
+            encoding="utf-8",
+        )
+        app = TriBodyApp(self.data_dir)
+        runs = {run["run_id"]: run for run in app.tokens()["activity"]["recent_runs"]}
+        self.assertEqual(runs["RUN-DONE"]["result"], "done")
+        self.assertEqual(runs["RUN-FAIL"]["result"], "failed")
+        self.assertEqual(runs["RUN-DONE"]["tokens"], 5000)
+        self.assertNotIn("tokens", runs["RUN-FAIL"])
+        self.assertEqual(runs["RUN-DIRECT"]["result"], "done_unverified")
+        self.assertEqual(runs["RUN-DIRECT"]["tokens"], 1234)
+        self.assertEqual(runs["RUN-DIRECT"]["cost_amount"], "0.11")
+        self.assertEqual(runs["RUN-DIRECT"]["currency"], "CNY")
 
     def test_http_server_endpoints_and_pwa_assets(self) -> None:
         past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat()

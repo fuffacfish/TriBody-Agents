@@ -19,6 +19,7 @@ from .codex_quota import uses_codex
 from .collectors import InboxCollector, collect_local_sessions_metadata
 from .config import _configure_console_utf8, load_config, repo_root, resolve_data_dir, update_config
 from .demo import build_demo_snapshot, build_demo_tokens
+from .executor import extract_tokens_used
 from .lane import DEFAULT_LANE, LANES, quick_ratio_stats
 from .orbit import project_orbit
 from .providers import MODES, describe
@@ -265,6 +266,7 @@ class TriBodyApp:
         cutoff = now - days * 86400
         after = [row for row in reversed(self.store.scheduler_history()) if row.get("phase") == "after"]
         after.sort(key=lambda row: stamp(row.get("at")), reverse=True)
+        task_status = {t["task_id"]: t.get("status") for t in self.store.get_tasks()}
         fields = ("run_id", "provider", "model", "complexity", "effort", "result", "at")
         runs = {}
         for row in after:
@@ -274,13 +276,36 @@ class TriBodyApp:
             if run_id not in runs:
                 if len(runs) >= 12:
                     continue
-                runs[run_id] = {key: row.get(key) for key in fields}
-                runs[run_id]["windows"] = {}
+                run = {key: row.get(key) for key in fields}
+                if run.get("result") == "done_unverified" and task_status.get(row.get("task_id")) == "done":
+                    run["result"] = "done"
+                run["windows"] = {}
+                runs[run_id] = run
+            run = runs[run_id]
             # Newest observation wins, including an explicitly unknown value.
             window = str(row.get("window"))
             if window in ("300", "10080"):
-                runs[run_id]["windows"].setdefault(window, row.get("observed_change_pct"))
-        for run in runs.values():
+                run["windows"].setdefault(window, row.get("observed_change_pct"))
+            tokens = row.get("tokens")
+            if type(tokens) is int and tokens > 0 and "tokens" not in run:
+                run["tokens"] = tokens
+            cost_amount = row.get("cost_amount")
+            currency = row.get("currency")
+            if cost_amount is not None and currency is not None and "cost_amount" not in run:
+                run["cost_amount"] = cost_amount
+                run["currency"] = currency
+        for run_id, run in runs.items():
+            if "tokens" not in run:
+                try:
+                    log_path = self.store.data_dir / "runs" / f"{run_id}.log"
+                    if log_path.is_file():
+                        tokens = extract_tokens_used(log_path.read_text(encoding="utf-8", errors="replace"))
+                    else:
+                        tokens = None
+                except OSError:
+                    tokens = None
+                if type(tokens) is int and tokens > 0:
+                    run["tokens"] = tokens
             run["windows"] = {"300": None, "10080": None, **run["windows"]}
         result["activity"] = {
             "dispatches": counts["task_count"],

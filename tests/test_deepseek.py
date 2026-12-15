@@ -139,3 +139,30 @@ class DeepSeekTests(unittest.TestCase):
         self.assertNotIn(self.marker, (self.home / result["log_file"]).read_text(encoding="utf8"))
         self.assertEqual(self.store.get_tokens()["totals"]["executor"], 12)
         self.assertEqual(extract_tokens_used('{"totalTokens":42}'), 42)
+
+    @patch("tribody.executor.subprocess.run")
+    def test_dispatch_records_cost_delta_and_tokens(self, run):
+        self.body.side_effect = [
+            json.dumps({"is_available": True, "balance_infos": [
+                {"currency": "USD", "total_balance": "10"},
+                {"currency": "CNY", "total_balance": "28.50", "extra": self.marker}]}),
+            json.dumps({"is_available": True, "balance_infos": [
+                {"currency": "USD", "total_balance": "10"},
+                {"currency": "CNY", "total_balance": "28.39", "extra": self.marker}]}),
+        ]
+        run.return_value = subprocess.CompletedProcess(
+            [], 0, '{"usage":{"input_tokens":5,"output_tokens":7}}', '')
+        result = dispatch_to_executor(
+            self.store, "deepseek", "简报", self.home,
+            execute=True, complexity="normal", expect_provider="DeepSeek",
+        )
+        self.assertTrue(result["ok"], result)
+        after = [row for row in self.store.scheduler_history() if row.get("phase") == "after"]
+        self.assertTrue(after)
+        for row in after:
+            self.assertEqual(row.get("tokens"), 12)
+            self.assertEqual(row.get("cost_amount"), "0.11")
+            self.assertEqual(row.get("currency"), "CNY")
+            self.assertNotIn(self.marker, json.dumps(row, ensure_ascii=False))
+        self.assertNotIn(self.marker, (self.home / "scheduler.jsonl").read_text(encoding="utf-8"))
+        self.assertNotIn(self.marker, json.dumps(result, ensure_ascii=False))
