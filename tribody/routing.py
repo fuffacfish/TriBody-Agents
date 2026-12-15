@@ -180,8 +180,8 @@ def evaluate_routing(
     gate_en = f"Advisor ledger: {budget['used']} recorded ({budget['window_hours']:g}h); user-authorized consultations have no call or quota cap."
     gate_zh = f"顾问近 {budget['window_hours']:g} 小时已记录 {budget['used']} 次；经用户授权即可咨询，无次数与额度限制。"
     if config.get("hub_switch"):
-        notes_en.append("Dispatch by complexity: simple/normal/complex/expert; Sol 6.2 low/medium/high, Astra 6.3 high. Preview and run use the same settings; low quota cannot be bypassed. Stop after three reworks.")
-        notes_zh.append("默认 Sol 6.2，攻坚用 Astra 6.3。按难度决定推理强度，低于 5% 或额度未知先确认。")
+        notes_en.append("Dispatch by complexity: simple/normal/complex/expert; Sol 6.2 low/medium, Astra 6.3 medium/high. Preview and run use the same settings; low quota cannot be bypassed. Stop after three reworks.")
+        notes_zh.append("默认 Sol 6.2（低/中），复杂与攻坚用 Astra 6.3（中/高）。按难度决定推理强度，低于 5% 或额度未知先确认。")
 
     return {
         "hub_provider": roles.get("hub", {}).get("provider"),
@@ -205,7 +205,7 @@ def evaluate_routing(
             "complexities": ["simple", "normal", "complex", "expert"],
             "default_model": "gpt-6.2-sol",
             "attack_model": "gpt-6.3-astra",
-            "efforts": {"simple": "low", "normal": "medium", "complex": "high", "expert": "high"},
+            "efforts": {"simple": "low", "normal": "medium", "complex": "medium", "expert": "high"},
             "advisor_summary_below_pct": None,
             "advisor_breaker_below_pct": None,
             "advisor_requires_user_authorization": True,

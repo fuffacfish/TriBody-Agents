@@ -36,7 +36,24 @@ class Modes(unittest.TestCase):
         self.assertTrue(self.choice(10, 11)["allowed"])
         self.assertFalse(self.choice(4, 3)["allowed"])
         self.assertFalse(self.choice(None, None)["allowed"])
-        self.assertEqual(self.choice(64, 72, level="expert")["model"], "gpt-6.3-astra")
+        expert = self.choice(64, 72, level="expert")
+        self.assertEqual((expert["model"], expert["effort"]), ("gpt-6.3-astra", "high"))
+
+    def test_auto_candidates_by_complexity(self):
+        expected = {
+            "simple": ("gpt-6.2-sol", "low", "low"),
+            "normal": ("gpt-6.2-sol", "medium", "medium"),
+            "complex": ("gpt-6.3-astra", "medium", "high"),
+            "expert": ("gpt-6.3-astra", "high", "xhigh"),
+        }
+        for level, (codex_model, codex_effort, gemini_effort) in expected.items():
+            with self.subTest(level=level):
+                candidates = self.choice(64, 72, level=level)["candidates"]
+                codex = candidates["Codex"]
+                gemini = candidates["Gemini"]
+                self.assertEqual((codex["model"], codex["effort"]), (codex_model, codex_effort))
+                self.assertEqual((gemini["model"], gemini["effort"]),
+                                 (f"gemini-4-neon-{gemini_effort}", gemini_effort))
 
     def test_estimates_exclude_shared_and_gate_projected_balance(self):
         row = dict(phase="after", window="5h", complexity="simple", model="gpt-6.2-sol",

@@ -22,11 +22,21 @@ def sample(pct=80, reset_hours=5):
 
 
 class SchedulerTests(unittest.TestCase):
+    def test_codex_defaults_by_complexity(self):
+        expected = {
+            "simple": ("gpt-6.2-sol", "low"),
+            "normal": ("gpt-6.2-sol", "medium"),
+            "complex": ("gpt-6.3-astra", "medium"),
+            "expert": ("gpt-6.3-astra", "high"),
+        }
+        for level, pair in expected.items():
+            with self.subTest(level=level):
+                pick = choose("probe", sample(20), complexity=level)
+                self.assertEqual((pick["model"], pick["effort"]), pair)
+
     def test_thresholds_and_overrides(self):
         self.assertEqual(choose("minor fix", sample(80))["model"], "gpt-6.2-sol")
-        self.assertEqual(choose("hard architecture", sample(50), complexity="expert")["model"], "gpt-6.3-astra")
         self.assertEqual(choose("minor fix", sample(50), model="gpt-6.3-astra")["allowed"], True)
-        self.assertEqual(choose("minor fix", sample(20), complexity="complex")["effort"], "high")
         self.assertTrue(choose("minor fix", sample(10))["allowed"])
         self.assertTrue(choose("minor fix", sample(10), confirmed_low_quota=True)["allowed"])
         self.assertFalse(choose("minor fix", {})["allowed"])

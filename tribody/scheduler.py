@@ -74,9 +74,9 @@ def choose(prompt: str, quota: dict[str, Any], *, complexity: str | None = None,
     task_class = complexity or infer_complexity(prompt)
     windows = quota_windows(quota, stale_seconds)
     remaining = min((w["remaining_pct"] for w in windows.values()), default=None)
-    profile = "astra63" if task_class == "expert" else "sol"
+    profile = "astra63" if task_class in ("complex", "expert") else "sol"
     chosen_model = model or MODELS[profile]
-    chosen_effort = effort or {"simple":"low","normal":"medium","complex":"high","expert":"high"}[task_class]
+    chosen_effort = effort or {"simple": "low", "normal": "medium", "complex": "medium", "expert": "high"}[task_class]
     allowed = confirmed_low_quota or (remaining is not None and remaining >= 5)
     why = "Model and effort selected by complexity"
     if remaining is None:

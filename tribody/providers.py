@@ -42,8 +42,8 @@ def plan(config, readings, rows, brief, mode, complexity=None, model=None, effor
         if is_g:
             if model and model not in GEMINI.values():
                 raise ValueError("Use a Gemini Neon model for the Gemini executor")
-            if level == "expert" and not effort:
-                pick["effort"] = "xhigh"
+            if not effort:
+                pick["effort"] = {"simple": "low", "normal": "medium", "complex": "high", "expert": "xhigh"}[level]
             if model:
                 pick["effort"] = model.rsplit("-", 1)[1]
             pick["model"] = GEMINI[pick["effort"]]
