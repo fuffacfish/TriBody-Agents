@@ -11,6 +11,13 @@
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const compact = n => Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 }).format(n || 0);
+  function formatModelName(raw) {
+    if (raw === 'gpt-6.2-sol') return 'Sol 6.2';
+    if (raw === 'gpt-6.3-astra') return 'Astra 6.3';
+    if (raw === 'deepseek-chat' || raw === 'deepseek-flash' || raw === 'DeepSeek-V4.1-Flash') return 'DeepSeek-V4.1-Flash';
+    if (raw === 'deepseek-reasoner' || raw === 'DeepSeek-V4-Pro') return 'DeepSeek-V4-Pro';
+    return raw || '';
+  }
 
   let state = null;
   let tokenDays = 7;
@@ -149,7 +156,7 @@
     $('routingSummary').textContent = summary;
     const recent = Array.isArray(state?.scheduler_recent) ? state.scheduler_recent : [];
     const latest = recent[0];
-    const displayModel = model => model === 'gpt-6.2-sol' ? 'Sol 6.2' : model === 'gpt-6.3-astra' ? 'Astra 6.3' : (model || (lang === 'zh' ? '未知' : 'unknown'));
+    const displayModel = model => formatModelName(model) || (lang === 'zh' ? '未知' : 'unknown');
     const estimate = recent.filter(r => r.run_id === latest.run_id && r.at === latest.at && r.phase === latest.phase && r.model === latest.model)
       .map(r => {
         const label = r.window === '300' ? '5h' : r.window === '10080' ? '7d' : '5h';
@@ -842,11 +849,14 @@
       failed: 'usageFailed', timeout: 'usageTimeout', verification_failed: 'usageVerificationFailed',
     };
     $('usageRuns').innerHTML = runs.map(run => {
-      const change = [['300', '5h'], ['10080', '7d']].map(([key, label]) => {
-        const pct = run.windows?.[key];
-        return `${label} ${Number.isFinite(pct) ? number.format(pct) + '%' : '—'}`;
-      }).join(' · ');
-      const model = [run.model || run.provider, run.effort].filter(Boolean).join(' · ');
+      const isDeepSeek = run.provider === 'DeepSeek' || /^deepseek/i.test(run.model || '');
+      const change = isDeepSeek
+        ? (i18n.getLang() === 'zh' ? '按量 API' : 'Metered API')
+        : [['300', '5h'], ['10080', '7d']].map(([key, label]) => {
+            const pct = run.windows?.[key];
+            return `${label} ${Number.isFinite(pct) ? number.format(pct) + '%' : '—'}`;
+          }).join(' · ');
+      const model = [formatModelName(run.model || run.provider), run.effort].filter(Boolean).join(' · ');
       return `<tr>
         <td>${esc(run.run_id || '—')}</td>
         <td>${esc(model || '—')}</td>

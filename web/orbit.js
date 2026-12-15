@@ -28,8 +28,8 @@
     return provider ? `${provider} · ${shared}` : shared;
   }
   function formatModel(raw) {
-    if (raw === 'deepseek-chat') return 'DeepSeek V3';
-    if (raw === 'deepseek-reasoner') return 'DeepSeek R1';
+    if (raw === 'deepseek-chat' || raw === 'deepseek-flash' || raw === 'DeepSeek-V4.1-Flash') return 'DeepSeek-V4.1-Flash';
+    if (raw === 'deepseek-reasoner' || raw === 'DeepSeek-V4-Pro') return 'DeepSeek-V4-Pro';
     const gpt = /^gpt-(\d+(?:\.\d+)?)-(sol|astra)$/i.exec(raw);
     if (gpt) return `${gpt[2].toLowerCase() === 'sol' ? 'Sol' : 'Astra'} ${gpt[1]}`;
     const gemini = /^gemini-(\d+(?:\.\d+)?)-neon(?:-(?:low|medium|high|xhigh))?$/i.exec(raw);

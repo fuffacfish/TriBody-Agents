@@ -96,7 +96,7 @@ class HubSwitchTests(unittest.TestCase):
         self.assertEqual(snap["config"]["roles"]["executor"]["provider"], "DeepSeek")
         self.assertNotIn("shared_with", snap["quotas"]["hub"])
         node = next(n for n in snap["orbit"]["nodes"] if n["id"] == "executor")
-        self.assertEqual((node["model"], node["balance_display"]), ("deepseek-chat", "¥28.50"))
+        self.assertEqual((node["model"], node["balance_display"]), ("DeepSeek-V4.1-Flash", "¥28.50"))
         self.app.demo_mode = True
         self.assertEqual(self.request(path, payload={}, headers=headers)[0], 403)
         fetch.assert_called_once()

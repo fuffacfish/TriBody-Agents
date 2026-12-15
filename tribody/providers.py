@@ -50,7 +50,7 @@ def plan(config, readings, rows, brief, mode, complexity=None, model=None, effor
             elif q.get("status") == "ok" and q.get("is_available") is False and not confirm:
                 allowed, reason = False, "DeepSeek balance depleted; confirmation required"
             pick.update(provider=provider, mode=mode, allowed=allowed, reason=reason,
-                        model="deepseek-chat" if level in ("simple", "normal") else "deepseek-reasoner",
+                        model="DeepSeek-V4.1-Flash",
                         effort=None, estimate_pct={}, pending_pct={}, projected_pct=None,
                         cache_state=q.get("status", "pending"), warning=None)
             candidates[provider] = pick
@@ -125,7 +125,7 @@ def describe(store, cfg, quotas, routing):
         elif routing.get("tier") not in ("hub_thin", "advisor_thin_hub"):
             routing["tier"] = "adaptive"
     if provider == "DeepSeek":
-        policy.update(default_model="deepseek-chat", attack_model="deepseek-reasoner")
+        policy.update(default_model="DeepSeek-V4.1-Flash", attack_model="DeepSeek-V4-Pro")
         routing.update(executor_profile="deepseek", profile_summary_zh="DeepSeek DSH · 按量 API",
                        profile_summary_en="DeepSeek DSH · Metered API",
                        summary_zh="执行 DeepSeek · 按量 API，仅手动切换。自动选择仅使用 Codex 和 Gemini。",

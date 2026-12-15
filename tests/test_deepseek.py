@@ -87,7 +87,7 @@ class DeepSeekTests(unittest.TestCase):
         for level in ("simple", "normal", "complex", "expert"):
             pick = plan(self.cfg, pools, [], "", "DeepSeek", level)
             self.assertTrue(pick["allowed"])
-            self.assertEqual(pick["model"], "deepseek-chat" if level in ("simple", "normal") else "deepseek-reasoner")
+            self.assertEqual(pick["model"], "DeepSeek-V4.1-Flash")
         for field in ("key_configured", "dsh_found", "is_available"):
             q[field] = False
             self.assertFalse(plan(self.cfg, pools, [], "", "DeepSeek")["allowed"])
