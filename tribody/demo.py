@@ -204,6 +204,8 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
         }
     ]
 
+    if config.get("roles", {}).get("hub", {}).get("provider") == "DeepSeek":
+        quotas["hub"] = {"source": "demo", "remaining_pct": None}
     routing = evaluate_routing(quotas, gates, config, now=now_dt)
 
     return {
@@ -223,19 +225,28 @@ def build_demo_snapshot(config: dict[str, Any], now_ts: float | None = None, lan
 def build_demo_tokens(days: int = 7) -> dict[str, Any]:
     today = dt.date.today()
     series: list[dict[str, Any]] = []
+    company_totals = {company: 0 for company in ("gemini", "deepseek", "gpt", "claude", "unknown")}
     for offset in range(days - 1, -1, -1):
         d = today - dt.timedelta(days=offset)
         idx = days - offset
         hub = 180_000 + (idx * 37_000) % 140_000
         executor = 640_000 + (idx * 91_000) % 380_000
         advisor = 42_000 + (idx * 19_000) % 55_000
+        total = hub + executor + advisor
+        companies = {}
+        for company, pct in (("gemini", 22), ("deepseek", 26), ("gpt", 42), ("claude", 8)):
+            companies[company] = total * pct // 100
+        companies["unknown"] = total - sum(companies.values())
+        for company, value in companies.items():
+            company_totals[company] += value
         series.append({
             "date": d.isoformat(),
             "label": d.strftime("%m-%d"),
             "hub": hub,
             "executor": executor,
             "advisor": advisor,
-            "total": hub + executor + advisor,
+            "companies": companies,
+            "total": total,
         })
     totals = {
         "hub": sum(r["hub"] for r in series),
@@ -249,6 +260,7 @@ def build_demo_tokens(days: int = 7) -> dict[str, Any]:
         "days": days,
         "totals": totals,
         "shares": shares,
+        "companies": company_totals,
         "series": series,
         "is_demo": True,
     }

@@ -3,17 +3,19 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
-from .config import _atomic_write_json
-from .quota_policy import stamp
+from . import quota_policy as policy
+from .config import _atomic_write_json, load_config
 from .store import utc_now
 
 CACHE = "deepseek-balance.json"
+POLL_SECONDS = policy.IDLE
 KEY = "DEEPSEEK_API_KEY"
 EFFORTS = ("low", "high", "max")
 PATCH_MODELS = {
@@ -95,6 +97,12 @@ def api_key_present() -> bool:
     return bool(read_api_key())
 
 
+def polling_enabled(config: dict | None) -> bool:
+    config = config or {}
+    hub = config.get("roles", {}).get("hub", {}).get("provider")
+    return (hub == "DeepSeek" or config.get("executor_mode") == "DeepSeek") and api_key_present()
+
+
 def _empty(status):
     return dict(status=status, is_available=False, balance_display=None, currency=None,
                 total_balance=None, source="deepseek_api", synced_at=None)
@@ -135,7 +143,7 @@ def fetch_deepseek_balance(timeout: float = 10.0) -> dict:
 
 def refresh_balance(data_dir: Path) -> dict:
     result = fetch_deepseek_balance()
-    _atomic_write_json(data_dir / CACHE, result)
+    _atomic_write_json(data_dir / CACHE, dict(result, attempt_at=time.time()))
     return result
 
 
@@ -145,12 +153,53 @@ def balance_snapshot(data_dir: Path, config=None, *, refresh=False) -> dict:
     if configured:
         try:
             cached = json.loads((data_dir / CACHE).read_text(encoding="utf8"))
-            if cached["status"] == "ok" and stamp(cached["synced_at"]):
+            if cached["status"] == "ok" and policy.stamp(cached["synced_at"]):
                 result = _balance(cached, cached["is_available"], cached["synced_at"])
             elif cached["status"] in ("auth_required", "network_error", "timeout", "invalid_response"):
                 result = _empty(cached["status"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-        if refresh and time.time() - stamp(result["synced_at"]) >= 300:
-            result = refresh_balance(data_dir)
+        if refresh:
+            interval = policy.ACTIVE if policy.active(data_dir) else policy.IDLE
+            if time.time() - policy.stamp(result["synced_at"]) >= interval:
+                result = refresh_balance(data_dir)
     return dict(result, key_configured=configured, dsh_found=bool(dsh_path(config)))
+
+
+class DeepSeekBalanceMonitor:
+    """Refresh the local API balance while DeepSeek is selected."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+        self._lock = threading.Lock()
+        self._stop: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+
+    def configure(self, config: dict, demo: bool = False) -> None:
+        run = not demo and polling_enabled(config)
+        with self._lock:
+            if run:
+                if self._thread is not None and self._thread.is_alive():
+                    return
+                self._stop = threading.Event()
+                self._thread = threading.Thread(
+                    target=self._poll, args=(self._stop,), name="deepseek-balance", daemon=True
+                )
+                self._thread.start()
+            elif self._thread is not None:
+                self._stop.set()
+                self._thread.join()
+                self._thread = self._stop = None
+
+    def close(self) -> None:
+        self.configure({}, demo=True)
+
+    def _poll(self, stop: threading.Event) -> None:
+        path = self.data_dir / CACHE
+        while not stop.is_set() and polling_enabled(load_config(self.data_dir)):
+            remaining = policy.delay(path, POLL_SECONDS)
+            if remaining > 0:
+                stop.wait(min(remaining, 5))
+                continue
+            policy.refresh(path, fetch_deepseek_balance, idle=POLL_SECONDS, cancelled=stop)
+            stop.wait(0.2)

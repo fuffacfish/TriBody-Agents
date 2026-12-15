@@ -91,7 +91,7 @@
 
   function svgRing(pct, color, pressure, node) {
     const ds = node?.source === 'deepseek_api';
-    const balance = ds && (!node.key_configured ? (i18n.getLang() === 'zh' ? '未配' : 'Key')
+    const balance = ds && (node.shared_with ? 'API' : !node.key_configured ? (i18n.getLang() === 'zh' ? '未配' : 'Key')
       : node.balance_display ? shortBalance(node) : 'API');
     const hasPct = typeof pct === 'number' && Number.isFinite(pct);
     const val = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
@@ -326,6 +326,10 @@
     }
   }
 
+  function supportsHub(provider) {
+    return provider !== 'DeepSeek' || state?.hub_providers?.includes(provider) === true;
+  }
+
   function renderHub() {
     renderExecutor();
     renderLane();
@@ -336,11 +340,15 @@
       : !allowed ? hubErrors[state.hub_switch_reason] || 'hubOldBackend' : null;
     group.setAttribute('aria-busy', String(!!hubPending));
     for (const button of group.querySelectorAll('[data-hub-provider]')) {
-      button.disabled = !!hubPending || !allowed;
+      const supported = supportsHub(button.dataset.hubProvider);
+      button.disabled = !!hubPending || !allowed || !supported;
+      if (button.dataset.hubProvider === 'DeepSeek') {
+        button.title = t(allowed && !supported ? 'hubOldBackend' : 'hubDeepSeekHelp');
+      }
       button.setAttribute('aria-pressed', String(button.dataset.hubProvider === provider));
     }
     const note = $('hubNote');
-    const entryKey = provider === 'Codex' ? 'hubCodex' : 'hubGemini';
+    const entryKey = provider === 'DeepSeek' ? 'hubDeepSeek' : provider === 'Codex' ? 'hubCodex' : 'hubGemini';
     const key = hubPending ? 'hubSwitching' : reason || hubError || entryKey;
     note.title = key === entryKey ? t(entryKey + 'Help') : '';
     const message = t(key).replace('{provider}', hubPending || '');
@@ -353,7 +361,7 @@
   }
 
   async function switchHub(provider) {
-    if (hubPending || !hubOnline || state?.can_switch_hub !== true || state.hub_provider === provider) return;
+    if (!supportsHub(provider) || hubPending || !hubOnline || state?.can_switch_hub !== true || state.hub_provider === provider) return;
     clearTimeout(pollTimer);
     stateRequest?.abort();
     stateRequest = null;
@@ -387,7 +395,7 @@
     const ro = !!state?.read_only_client;
     const auto = state.antigravity?.enabled && !state.is_demo ? { ...state.antigravity.roles } : {};
     if (state.codex_quota?.enabled || ['Gemini', 'DeepSeek'].includes(state.executor_provider)) auto.executor = 'managed';
-    if(state.hub_provider==='Codex') auto.hub='shared';
+    if (['Codex', 'DeepSeek'].includes(state.hub_provider)) auto.hub = 'managed';
     const roleSelect = $('quotaForm').elements.namedItem('role');
     for (const option of roleSelect.options) option.disabled = !!auto[option.value];
     if (!roleSelect.value || auto[roleSelect.value]) {
@@ -404,9 +412,9 @@
       const sessions = t('quotaSessions').replace('{n}', count);
       const shared = n.shared_with === 'hub' ? 'quotaSharedHub' : 'quotaSharedExecutor';
       const ds = n.source === 'deepseek_api';
-      const amount = ds && (!n.key_configured ? t('dsKey') : n.balance_display ||
+      const amount = ds && (n.shared_with ? t('dsShared') : !n.key_configured ? t('dsKey') : n.balance_display ||
         t(n.balance_status === 'auth_required' ? 'dsAuth' : n.balance_status === 'pending' ? 'dsPending' : 'dsFailed'));
-      const footer = ds ? ['DeepSeek', 'DSH'] : n.shared_with ? [t('quotaShared'), t(shared)] :
+      const footer = ds ? [n.shared_with ? t('dsShared') : n.id === 'hub' ? 'Harness' : 'DSH'] : n.shared_with ? [t('quotaShared'), t(shared)] :
         [agy ? 'agy' : n.provider, activity, n.activity === 'running' ? count : activity ? '' : sessions];
       const syncAt = n.synced_at || codex?.last_success_at;
       const synced = codexQuota.beijingTime(syncAt);
@@ -423,7 +431,7 @@
       const refreshTitle = [syncTitle, syncStatus].filter(Boolean).join(' · ');
       let action = '';
       if (ds) {
-        if (state.deepseek_balance?.can_configure && !ro) {
+        if (!n.shared_with && state.deepseek_balance?.can_configure && !ro) {
           action = `<button type="button" class="ghost" data-ds-refresh ${balancePending ? 'disabled' : ''}>${t('codexRefresh')}</button>`;
         }
       } else if (codex?.enabled && codex.can_configure && !ro) {
@@ -485,7 +493,7 @@
 
     // Compact 3-dot pill in the topbar
     $('menuBarSummary').innerHTML = nodes.map(n => {
-      const pct = n.source === 'deepseek_api' ? esc(shortBalance(n)) : typeof n.remaining_pct === 'number' ? `${Math.round(n.remaining_pct)}%` : '—';
+      const pct = n.source === 'deepseek_api' ? esc(n.shared_with ? 'API' : shortBalance(n)) : typeof n.remaining_pct === 'number' ? `${Math.round(n.remaining_pct)}%` : '—';
       return `<span class="menubar-mini-dot"><i style="background:${esc(n.color)}"></i>${pct}</span>`;
     }).join('');
 
@@ -506,7 +514,7 @@
         <div class="popover-ring-item">
           ${svgRing(n.remaining_pct, n.color, n.pressure, n)}
           <strong>${esc(n.name)}</strong>
-          ${n.source === 'deepseek_api' ? '<small>DeepSeek · DSH</small>' : codexQuota.hasWindows(n) ? codexQuota.compact(n) : `
+          ${n.source === 'deepseek_api' ? `<small>DeepSeek · ${t(n.shared_with ? 'dsShared' : 'dsBalance')}</small>` : codexQuota.hasWindows(n) ? codexQuota.compact(n) : `
             <small>${esc(i18n.activityLabel(n) || burn)}</small>
             ${i18n.quotaPool(n) ? `<small>${esc(i18n.quotaPool(n))}</small>` : ''}
           `}
@@ -698,7 +706,7 @@
     const raw = (ev.summary || '').replace(/\s+/g, ' ').trim();
     const run = raw.match(/^\[(RUN-[a-z0-9]+)\]\s*/i);
     let brief = run ? raw.slice(run[0].length) : raw;
-    const provider = ev.kind === 'dispatch' && brief.match(/^(codex|gemini)\s*·\s*/i);
+    const provider = ev.kind === 'dispatch' && brief.match(/^(codex|gemini|deepseek)\s*·\s*/i);
     if (provider) brief = brief.slice(provider[0].length);
     const boilerplate = '你是独立执行会话。直接完成下方任务并报告结果，禁止再次派单或启动子代理。';
     brief = brief.replace(/\[TriBody\s+Executor\]\s*(.*)/ig, (_, body) => {
@@ -709,7 +717,7 @@
       const task = state?.tasks?.find(task => task.task_id === ev.task_id);
       brief = task?.title?.startsWith('[TriBody Executor]') ? '' : (task?.title || '');
     }
-    const target = provider ? (provider[1].toLowerCase() === 'codex' ? 'Codex' : 'Gemini')
+    const target = provider ? {codex: 'Codex', gemini: 'Gemini', deepseek: 'DeepSeek'}[provider[1].toLowerCase()]
       : roles[ev.target]?.name || ev.target;
     const kindKey = { dispatch: 'routeDispatch', receipt: 'routeReceipt', consult: 'routeConsult' }[ev.kind];
     return [run?.[1], [kindKey ? t(kindKey) : ev.kind, target].filter(Boolean).join(' → '), brief]
@@ -850,31 +858,24 @@
     };
     $('usageRuns').innerHTML = runs.map(run => {
       const isDeepSeek = run.provider === 'DeepSeek' || /^deepseek/i.test(run.model || '');
-      let change;
+      let quota = '';
       if (isDeepSeek) {
-        const parts = [];
         const cost = Number(run.cost_amount);
         if (run.cost_amount != null && run.cost_amount !== '' && Number.isFinite(cost) && cost >= 0) {
           const sym = run.currency === 'CNY' ? '¥' : run.currency === 'USD' ? '$' : `${run.currency || ''} `;
-          parts.push(cost > 0 ? `-${sym}${cost.toFixed(2)}` : `<${sym}0.01`);
+          quota = cost > 0 ? `-${sym}${cost.toFixed(2)}` : `<${sym}0.01`;
         }
-        if (Number.isFinite(run.tokens) && run.tokens > 0) parts.push(`${compact(run.tokens)} tok`);
-        change = parts.length ? parts.join(' · ') : (i18n.getLang() === 'zh' ? '按量 API' : 'Metered API');
       } else {
         const windows = [['300', '5h'], ['10080', '7d']].filter(([key]) => Number.isFinite(run.windows?.[key]));
-        if (windows.length) {
-          change = windows.map(([key, label]) => `${label} ${number.format(run.windows[key])}%`).join(' · ');
-        } else if (Number.isFinite(run.tokens) && run.tokens > 0) {
-          change = `${compact(run.tokens)} tok`;
-        } else {
-          change = '—';
-        }
+        quota = windows.map(([key, label]) => `${label} ${number.format(run.windows[key])}%`).join(' · ');
       }
+      const tokens = Number.isFinite(run.tokens) && run.tokens > 0 ? `${compact(run.tokens)} tok` : '';
       const model = [formatModelName(run.model || run.provider), run.effort].filter(Boolean).join(' · ');
       return `<tr>
         <td>${esc(run.run_id || '—')}</td>
         <td>${esc(model || '—')}</td>
-        <td>${esc(change)}</td>
+        <td>${esc(quota)}</td>
+        <td>${esc(tokens)}</td>
         <td>${esc(results[run.result] ? t(results[run.result]) : run.result || '—')}</td>
       </tr>`;
     }).join('');
@@ -893,26 +894,37 @@
       $('usageCharts').hidden = !hasData;
       if (!hasData) return;
 
-      const roles = state?.config?.roles || {};
-      const ids = ['hub', 'executor', 'advisor'];
-      const colors = {
-        hub: roles.hub?.color || '#3B82F6',
-        executor: roles.executor?.color || '#10A37F',
-        advisor: roles.advisor?.color || '#D97757',
+      const companyIds = ['gemini', 'deepseek', 'gpt', 'claude'];
+      const companyColors = {
+        gemini: '#3B82F6',
+        deepseek: '#8B5CF6',
+        gpt: '#10A37F',
+        claude: '#D97757',
+        unknown: '#9CA3AF',
       };
-      const names = {
-        hub: roles.hub?.name || 'Hub',
-        executor: roles.executor?.name || 'Executor',
-        advisor: roles.advisor?.name || 'Advisor',
+      const companyNames = {
+        gemini: t('companyGemini'),
+        deepseek: t('companyDeepseek'),
+        gpt: t('companyGpt'),
+        claude: t('companyClaude'),
+        unknown: t('companyUnknown'),
       };
-
-      const measured = ids.filter(id => data.totals[id] > 0);
-      const total = measured.reduce((sum, id) => sum + data.totals[id], 0);
-      const share = id => total ? (data.totals[id] || 0) / total : 0;
+      const rawCompanies = data.companies || {};
+      const companies = {};
+      for (const id of [...companyIds, 'unknown']) {
+        const value = rawCompanies[id];
+        companies[id] = Number.isFinite(value) && value > 0 ? value : 0;
+      }
+      const total = Number.isFinite(data.totals?.total)
+        ? data.totals.total
+        : Object.values(companies).reduce((sum, value) => sum + value, 0);
+      const share = id => total ? (companies[id] || 0) / total : 0;
+      const legendIds = companies.unknown > 0 ? [...companyIds, 'unknown'] : companyIds;
+      const drawn = [...companyIds, 'unknown'].filter(id => companies[id] > 0);
       let offset = 0;
-      const arcs = measured.map(id => {
+      const arcs = drawn.map(id => {
         const pct = share(id) * 100;
-        const arc = `<circle cx="100" cy="100" r="80" pathLength="100" fill="none" stroke="${esc(colors[id])}"
+        const arc = `<circle cx="100" cy="100" r="80" pathLength="100" fill="none" stroke="${esc(companyColors[id])}"
           stroke-width="18" stroke-dasharray="${pct} ${100 - pct}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"/>`;
         offset += pct;
         return arc;
@@ -922,16 +934,14 @@
         <h3>${t('usageShare')}</h3>
         <svg viewBox="0 0 200 200" width="200" height="200">
           ${arcs}
-          <text x="100" y="96" class="sum">${compact(data.totals.total)}</text>
+          <text x="100" y="96" class="sum">${compact(total)}</text>
           <text x="100" y="118" class="sub">${data.days}d ${t('totalLabel')}</text>
         </svg>
         <div class="legend-list">
-          ${ids.map(id => `
+          ${legendIds.map(id => `
             <div class="legend-row">
-              <span><i style="background:${esc(colors[id])}"></i>${esc(names[id])}</span>
-              ${id === 'hub' && unmetered
-                ? `<b class="unmetered">${t('unmetered')}</b>`
-                : `<b>${compact(data.totals[id])} (${(share(id) * 100).toFixed(1)}%)</b>`}
+              <span><i style="background:${esc(companyColors[id])}"></i>${esc(companyNames[id])}</span>
+              <b>${compact(companies[id])} (${(share(id) * 100).toFixed(1)}%)</b>
             </div>
           `).join('')}
         </div>
@@ -943,14 +953,17 @@
       const step = (w - left - 12) / Math.max(1, series.length);
       const maxVal = Math.max(1, ...series.map(r => r.total || 0));
       const grid = [0, 0.5, 1].map(f => `<path d="M ${left} ${190 - f * 170} H ${w - 10}"/><text x="4" y="${194 - f * 170}">${compact(maxVal * f)}</text>`).join('');
+      const stackIds = [...companyIds, 'unknown'];
       const bars = series.map((r, idx) => {
         const x = left + (idx + 0.5) * step;
         const bw = Math.min(26, step * 0.58);
+        const rowCompanies = r.companies || {};
         let y = 190;
-        const segs = ids.map(id => {
-          const h = 170 * (r[id] || 0) / maxVal;
+        const segs = stackIds.map(id => {
+          const value = Number.isFinite(rowCompanies[id]) && rowCompanies[id] > 0 ? rowCompanies[id] : 0;
+          const h = 170 * value / maxVal;
           y -= h;
-          return h > 0.5 ? `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, h - 1).toFixed(1)}" rx="2" fill="${esc(colors[id])}"/>` : '';
+          return h > 0.5 ? `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, h - 1).toFixed(1)}" rx="2" fill="${esc(companyColors[id])}"/>` : '';
         }).join('');
         return `<g>${segs}<text x="${x.toFixed(1)}" y="208" text-anchor="middle">${esc(r.label)}</text></g>`;
       }).join('');

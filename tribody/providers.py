@@ -33,8 +33,12 @@ def pools(store, config, quotas=None):
         else:
             shadow = dict(config, roles={"hub": {"provider": "Gemini"}})
             gemini = usage_snapshot(store.data_dir, shadow, {})[0].get("hub", {})
+    hub = quotas.get("hub", {})
+    is_deepseek_hub = config.get("roles", {}).get("hub", {}).get("provider") == "DeepSeek"
+    balance = (hub if is_deepseek_hub and hub.get("source") == "deepseek_api"
+               else deepseek.balance_snapshot(store.data_dir, config))
     return {"Codex": quotas.get("executor", {}), "Gemini": gemini,
-            "DeepSeek": deepseek.balance_snapshot(store.data_dir, config)}
+            "DeepSeek": balance}
 
 
 def plan(config, readings, rows, brief, mode, complexity=None, model=None, effort=None, confirm=False):
@@ -147,4 +151,11 @@ def describe(store, cfg, quotas, routing):
                        summary_en="Executor DeepSeek · Metered API, manual only. Auto uses Codex and Gemini only.")
     if pick["warning"] == "low":
         routing["summary_zh"] += " 当前额度紧张，保留任务需要的推理强度。"
+    if routing.get("hub_provider") == "DeepSeek":
+        routing["hub_entry"] = "DeepSeek Harness Desktop"
+        routing["summary_zh"] = "主控 DeepSeek Harness 桌面版 · 新任务按量计费。 " + routing["summary_zh"]
+        routing["summary_en"] = "DeepSeek Harness Desktop Hub · New tasks, metered. " + routing["summary_en"]
+        routing["hub_api_balance"] = {k: readings["DeepSeek"].get(k) for k in
+                                      ("source", "status", "balance_display", "synced_at")}
+        policy["hub_instruction"] += "新任务在 DeepSeek Harness 桌面版手动选模，按量计费。本机 API 余额不代表桌面账户。"
     return readings

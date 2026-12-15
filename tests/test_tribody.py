@@ -340,6 +340,65 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.assertEqual(extract_tokens_used('{"totalTokens":42}'), 42)
         self.assertEqual(extract_tokens_used('tokens used\n900\n--- STDERR ---\n{"totalTokens":50}'), 900)
 
+    def test_extract_tokens_used_dsh_excludes_cache_read_and_counts_cache_write(self) -> None:
+        single = (
+            '{"type":"step","usage":{"inputTokens":1000,"outputTokens":200,'
+            '"cacheReadTokens":5000,"cacheWriteTokens":30,"totalTokens":6230}}\n'
+        )
+        # Codex baseline: input + output + cache write, excluding cache read.
+        self.assertEqual(extract_tokens_used(single), 1230)
+        self.assertNotEqual(extract_tokens_used(single), 6230)
+        # Nested fields and repeated plain text must not be counted twice.
+        duplicated = (
+            '{"type":"step","usage":{"inputTokens":1000,"outputTokens":200,'
+            '"cacheReadTokens":5000,"cacheWriteTokens":30,"totalTokens":6230,'
+            '"details":{"inputTokens":1000,"outputTokens":200,"totalTokens":6230}},'
+            '"echo":"usage {\\"inputTokens\\":1000,\\"totalTokens\\":6230}"}\n'
+        )
+        self.assertEqual(extract_tokens_used(duplicated), 1230)
+        multi = (
+            '{"type":"step","usage":{"inputTokens":100,"outputTokens":20,'
+            '"cacheReadTokens":1000,"cacheWriteTokens":5,"totalTokens":1125}}\n'
+            '{"type":"step","usage":{"inputTokens":200,"outputTokens":30,'
+            '"cacheReadTokens":3000,"cacheWriteTokens":7,"totalTokens":3237}}\n'
+        )
+        self.assertEqual(extract_tokens_used(multi), 362)
+
+    def test_extract_tokens_used_total_tokens_fallback_without_breakdown(self) -> None:
+        text = (
+            '{"type":"step","usage":{"totalTokens":900}}\n'
+            '{"type":"step","usage":{"totalTokens":100}}\n'
+        )
+        self.assertEqual(extract_tokens_used(text), 1000)
+        mixed = (
+            '{"type":"step","usage":{"inputTokens":10,"outputTokens":5,'
+            '"cacheReadTokens":50,"cacheWriteTokens":2,"totalTokens":67}}\n'
+            '{"type":"step","usage":{"totalTokens":80}}\n'
+        )
+        self.assertEqual(extract_tokens_used(mixed), 97)
+
+    def test_extract_tokens_used_generic_json_semantics(self) -> None:
+        self.assertEqual(
+            extract_tokens_used('{"usage":{"input_tokens":5,"output_tokens":7}}'), 12
+        )
+        self.assertEqual(
+            extract_tokens_used(
+                '{"usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":20}}'
+            ),
+            60,
+        )
+        self.assertEqual(
+            extract_tokens_used(
+                '{"usage":{"input_tokens":100,"cached_tokens":60,"output_tokens":20}}'
+            ),
+            60,
+        )
+        self.assertEqual(
+            extract_tokens_used('{"usage":{"total_tokens":100,"cached_input_tokens":30}}'),
+            70,
+        )
+        self.assertEqual(extract_tokens_used('{"usage":{"total_tokens":100}}'), 100)
+
     def test_token_add_preserves_daily_totals_and_idempotency(self) -> None:
         day = dt.date.today().isoformat()
         self.store.record_token_day(day, 20, 30, 40)

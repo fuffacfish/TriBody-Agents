@@ -18,6 +18,7 @@ from .codex_quota import CodexQuotaMonitor, enabled as codex_quota_enabled
 from .codex_quota import uses_codex
 from .collectors import InboxCollector, collect_local_sessions_metadata
 from .config import _configure_console_utf8, load_config, repo_root, resolve_data_dir, update_config
+from .deepseek import DeepSeekBalanceMonitor
 from .demo import build_demo_snapshot, build_demo_tokens
 from .executor import extract_tokens_used
 from .lane import DEFAULT_LANE, LANES, quick_ratio_stats
@@ -61,7 +62,8 @@ def discover_lan_ips() -> list[str]:
     return ips
 
 
-HUB_SWITCH_VERSION = 2
+HUB_SWITCH_VERSION = 3
+HUB_PROVIDERS = ("Codex", "Gemini", "DeepSeek")
 
 
 def _latest_package_mtime() -> float:
@@ -127,6 +129,7 @@ class TriBodyApp:
         self.read_only_lan = read_only_lan
         self.monitor = AntigravityMonitor(data_dir)
         self.codex_quota = CodexQuotaMonitor(data_dir, self.store.get_config())
+        self.deepseek_balance = DeepSeekBalanceMonitor(data_dir)
         self._settings_lock = threading.RLock()
 
     def configure(self, *, patch: dict | None = None, demo: bool | None = None) -> dict:
@@ -136,6 +139,7 @@ class TriBodyApp:
             config = update_config(self.data_dir, patch) if patch else self.store.get_config()
             self.monitor.configure(config, self.demo_mode)
             self.codex_quota.configure(not self.demo_mode and codex_quota_enabled(config))
+            self.deepseek_balance.configure(config, self.demo_mode)
             return config
 
     def switch_executor(self, mode: str) -> None:
@@ -160,12 +164,16 @@ class TriBodyApp:
             reason = _hub_unavailable(config, self.demo_mode)
             if reason:
                 raise HubUnavailable(reason)
-            model = "Codex Desktop" if provider == "Codex" else config["hub_switch"]["gemini_model"]
+            if provider not in HUB_PROVIDERS:
+                raise ValueError("Unsupported Hub")
+            model = {"Codex": "Codex Desktop", "Gemini": config["hub_switch"]["gemini_model"],
+                     "DeepSeek": "DeepSeek Harness Desktop"}[provider]
             self.configure(patch={"roles": {"hub": {"provider": provider, "model": model}}})
 
     def close(self) -> None:
         self.monitor.configure({}, demo=True)
         self.codex_quota.close()
+        self.deepseek_balance.close()
 
     def snapshot(self, force_demo: bool | None = None, lang: str | None = None) -> dict[str, Any]:
         use_demo = self.demo_mode if force_demo is None else force_demo
@@ -197,6 +205,7 @@ class TriBodyApp:
                 "scheduler_recent": scheduler_recent(self.store.scheduler_history()),
             }
             if config.get("hub_switch"):
+                snap["hub_providers"] = list(HUB_PROVIDERS)
                 snap["hub_provider"] = config["roles"]["hub"]["provider"]
             if uses_codex(config) and not self.demo_mode:
                 enabled = codex_quota_enabled(config)
@@ -217,7 +226,10 @@ class TriBodyApp:
             snap["executor_pools"] = readings
             snap["deepseek_balance"] = dict(readings["DeepSeek"], can_configure=False)
             if provider == "DeepSeek":
+                snap["configured_executor"] = config["roles"]["executor"]
                 quotas["executor"] = dict(readings["DeepSeek"])
+                if snap["hub_provider"] == "DeepSeek":
+                    quotas["executor"]["shared_with"] = "hub"
                 quotas["hub"] = dict(quotas["hub"])
                 quotas["hub"].pop("shared_with", None)
                 model = active["model"] if active else routing["executor_preview"]["model"]
@@ -518,7 +530,7 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                         return
                     field = "lane" if is_lane else "provider"
                     value = body.get(field)
-                    choices = LANES if is_lane else MODES if is_executor else ("Codex", "Gemini")
+                    choices = LANES if is_lane else MODES if is_executor else HUB_PROVIDERS
                     if value not in choices:
                         error = "invalid_lane" if is_lane else "hub_invalid_provider"
                         self._send_json({"error": error}, HTTPStatus.BAD_REQUEST)
@@ -681,11 +693,20 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json(res, status)
                     return
                 if path == "/api/tokens":
+                    extra: dict[str, Any] = {}
+                    companies = body.get("companies")
+                    if isinstance(companies, dict):
+                        extra["companies"] = companies
+                    for field in ("company", "provider", "model"):
+                        value = body.get(field)
+                        if isinstance(value, str) and value.strip():
+                            extra[field] = value.strip()
                     row = app.store.record_token_day(
                         date_str=str(body.get("date", "")),
                         hub=int(body.get("hub", 0)),
                         executor=int(body.get("executor", 0)),
                         advisor=int(body.get("advisor", 0)),
+                        **extra,
                     )
                     self._send_json({"ok": True, "row": row})
                     return

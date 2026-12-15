@@ -388,6 +388,12 @@ a.nav-link:hover { color: var(--teal); border-color: var(--hairline-strong); }
 }
 .hub-buttons button:disabled:not([aria-pressed="true"]) { opacity: 0.58; }
 .hub-buttons[aria-busy="true"] button { cursor: wait; }
+#hubButtons { flex-wrap: nowrap; max-width: 100%; }
+#hubButtons button { min-width: 0; padding-inline: clamp(5px, 1vw, 12px); white-space: nowrap; }
+@media (max-width: 480px) {
+  #hubPicker { column-gap: 6px; padding-inline: 8px; }
+  #hubButtons button { font-size: 12px; }
+}
 #hubNote { color: var(--ink-2); font-size: 12px; }
 #hubNote[data-error="true"] { color: var(--warn); }
 

@@ -1,15 +1,18 @@
 """Offline regression tests for the manual-only DeepSeek executor."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from tribody import deepseek as ds
-from tribody.config import update_config
+from tribody import quota_policy as policy
+from tribody.config import _atomic_write_json, update_config
 from tribody.executor import dispatch_to_executor, extract_tokens_used
 from tribody.providers import plan
 from tribody.store import TriBodyStore, utc_now
@@ -67,7 +70,7 @@ class DeepSeekTests(unittest.TestCase):
             self.assertEqual(ds.fetch_deepseek_balance()["status"], "missing_key")
         self.http.assert_not_called()
         self.body.return_value = "broken"
-        self.assertEqual(ds.fetch_deepseek_balance()["status"], "invalid_response")
+        self.assertEqual(ds.refresh_balance(self.home)["status"], "invalid_response")
         for error, status in [(HTTPError("", 401, self.marker, {}, None), "auth_required"),
                               (HTTPError("", 403, self.marker, {}, None), "auth_required"),
                               (URLError(self.marker), "network_error"), (TimeoutError(), "timeout")]:
@@ -76,6 +79,83 @@ class DeepSeekTests(unittest.TestCase):
             self.assertEqual(result["status"], status)
             self.assertNotIn(self.marker, str(result))
             self.assertNotIn(self.marker, (self.home / ds.CACHE).read_text(encoding="utf8"))
+
+    def test_snapshot_refresh_intervals(self):
+        self.assertEqual(ds.POLL_SECONDS, policy.IDLE)
+        now = int(ds.time.time())
+        path = self.home / ds.CACHE
+        for status, interval in (("done", 180), ("running", 60)):
+            with self.subTest(status=status):
+                self.store.upsert_session("RUN-DSEEK", "executor", "test", status)
+                initial = ds.refresh_balance(self.home)
+                initial["synced_at"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
+                _atomic_write_json(path, dict(initial, attempt_at=now))
+                self.http.reset_mock()
+                with patch("time.time", return_value=now + interval - 1):
+                    self.assertEqual(ds.balance_snapshot(self.home, refresh=True)["status"], "ok")
+                    self.http.assert_not_called()
+                with patch("time.time", return_value=now + interval):
+                    ds.balance_snapshot(self.home, refresh=True)
+                    self.http.assert_called_once()
+                self.assertEqual(json.loads(path.read_text(encoding="utf8"))["attempt_at"], now + interval)
+
+    def test_monitor_lifecycle(self):
+        monitor = ds.DeepSeekBalanceMonitor(self.home)
+        self.addCleanup(monitor.close)
+        path = self.home / ds.CACHE
+        inactive = {"roles": {"hub": {"provider": "Gemini"}}, "executor_mode": "Codex"}
+        query_complete = threading.Event()
+        delay_checked = threading.Event()
+        delay = policy.delay
+        refresh = policy.refresh
+
+        def observe_delay(*args, **kwargs):
+            remaining = delay(*args, **kwargs)
+            delay_checked.set()
+            return remaining
+
+        def observe_refresh(*args, **kwargs):
+            refresh(*args, **kwargs)
+            query_complete.set()
+
+        with patch.object(policy, "delay", side_effect=observe_delay), patch.object(
+            policy, "refresh", side_effect=observe_refresh,
+        ):
+            for selection in ({"roles": {"hub": {"provider": "DeepSeek"}}}, {"executor_mode": "DeepSeek"}):
+                with self.subTest(selection=selection):
+                    update_config(self.home, inactive)
+                    config = update_config(self.home, selection)
+                    with patch.object(ds, "api_key_present", return_value=False):
+                        monitor.configure(config)
+                        self.assertIsNone(monitor._thread)
+                    monitor.configure(config, demo=True)
+                    self.assertIsNone(monitor._thread)
+
+                    delay_checked.clear()
+                    _atomic_write_json(path, {"attempt_at": ds.time.time()})
+                    self.http.reset_mock()
+                    monitor.configure(config)
+                    self.assertTrue(delay_checked.wait(3))
+                    thread = monitor._thread
+                    monitor.configure(config)
+                    self.assertIs(monitor._thread, thread)
+                    monitor.configure(config, demo=True)
+                    self.assertFalse(thread.is_alive())
+                    self.http.assert_not_called()
+
+                    query_complete.clear()
+                    _atomic_write_json(path, {"attempt_at": ds.time.time() - policy.IDLE})
+                    monitor.configure(config)
+                    self.assertTrue(query_complete.wait(3))
+                    thread = monitor._thread
+                    self.assertTrue(thread.daemon)
+                    monitor.configure(update_config(self.home, inactive))
+                    self.assertFalse(thread.is_alive())
+                    self.http.assert_called_once()
+                    raw = path.read_text(encoding="utf8")
+                    self.assertNotIn(self.marker, raw)
+                    self.assertNotIn(self.marker, str(ds.balance_snapshot(self.home)))
+                    self.assertEqual(json.loads(raw)["status"], "ok")
 
     def test_manual_only(self):
         low = dict(remaining_pct=2, synced_at=utc_now(), window_label="5h")

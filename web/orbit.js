@@ -7,8 +7,8 @@
  *   interleaved around the 3 depth-sorted spheres with analytic ray-circle
  *   edge clipping and batched Canvas 2D strokes.
  * - Pre-baked sphere textures and radial glow sprites.
- * - Adaptive power-saving frame pacing (60fps dragging, 20-30fps focused,
- *   1-4fps unfocused, 0fps when hidden / offscreen / collapsed) using setTimeout
+ * - Adaptive frame pacing (60fps during drag/inertia, when focused, or when unfocused with activity,
+ *   30fps when unfocused and idle, 0fps when hidden / offscreen / collapsed) using setTimeout
  *   between throttled frames so Chromium avoids 120Hz VSync wakeups.
  * - Cached DOM measurements & transform-only positioning to eliminate layout thrashing.
  */
@@ -22,11 +22,6 @@
   };
 
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  function providerLabel({ provider, shared_with }, lang) {
-    if (!shared_with) return provider;
-    const shared = lang === 'zh' ? '共享额度' : 'shared';
-    return provider ? `${provider} · ${shared}` : shared;
-  }
   function formatModel(raw) {
     if (raw === 'deepseek-chat' || raw === 'deepseek-flash' || raw === 'DeepSeek-V4.1-Flash') return 'DeepSeek-V4.1-Flash';
     if (raw === 'deepseek-reasoner' || raw === 'DeepSeek-V4-Pro') return 'DeepSeek-V4-Pro';
@@ -795,14 +790,13 @@
           return;
         }
         const lang = i18n.getLang();
-        const provider = providerLabel(n, lang);
+        const provider = n.provider;
         const ds = n.source === 'deepseek_api';
-        const pct = ds ? esc(n.balance_display || t(n.key_configured ? 'dsPending' : 'dsKey')) : typeof n.remaining_pct === 'number' ? `${n.remaining_pct.toFixed(1)}%` : t('unknown');
+        const pct = ds ? esc(n.balance_display || t(n.key_configured ? 'unknown' : 'dsKey')) : typeof n.remaining_pct === 'number' ? `${n.remaining_pct.toFixed(1)}%` : t('unknown');
         const burn = typeof n.burn_rate_pct_per_h === 'number' ? `${n.burn_rate_pct_per_h.toFixed(1)}%/h` : '—';
         const eta = typeof n.eta_minutes === 'number' ? (n.eta_minutes >= 60 ? `${(n.eta_minutes / 60).toFixed(1)}h` : `${n.eta_minutes}m`) : '—';
         const pKey = { normal: 'pressureNormal', warning: 'pressureWarning', critical: 'pressureCritical' }[n.pressure] || 'pressureUnknown';
         const activity = i18n.activityLabel(n);
-        const pool = i18n.quotaPool(n);
         const windows = window.TriBodyCodexQuota.rows(n);
         const satsHtml = n.satellites?.length
           ? `<ul>${n.satellites.map(s => `<li><strong>${esc(s.id)}</strong> · ${esc(s.label)}</li>`).join('')}</ul>`
@@ -815,14 +809,13 @@
             <small class="empty-note">${esc(lang === 'zh' ? n.role_zh : n.role_en)}</small>
           </div>
           <dl>
-            <div><dt>${t('model')}</dt><dd>${esc(formatModel(n.model) || t('unknown'))}</dd></div>
-            <div><dt>${t(ds ? 'dsBalance' : 'remaining')}</dt><dd>${pct}</dd></div>
+            <div><dt>${t(ds && n.id === 'hub' ? 'dsEntry' : 'model')}</dt><dd>${esc(formatModel(n.model) || t('unknown'))}</dd></div>
+            ${ds && n.id !== 'hub' && n.shared_with ? '' : `<div><dt>${t(ds ? 'dsBalance' : 'remaining')}</dt><dd>${pct}</dd></div>`}
             ${ds ? `<div><dt>${t('dsBilling')}</dt><dd>${t('dsMetered')}</dd></div>` : activity || !windows ? `<div><dt>${t(activity ? 'agyActivity' : 'burnRate')}</dt><dd>${activity || burn}</dd></div>` : ''}
             ${ds || windows ? '' : `<div><dt>${t(activity ? 'agyWindow' : 'eta')}</dt><dd>${activity ? esc(i18n.quotaWindow(n)) : eta}</dd></div>`}
             <div><dt>${t('satellites')}</dt><dd>${n.active_session_count ?? i18n.sessionCount(n)}</dd></div>
           </dl>
           ${windows}
-          ${pool ? `<p class="empty-note">agy · ${esc(pool)}</p>` : ''}
           <div class="orbit-sats">
             <h3>${t('orbitSatHeading')}</h3>
             ${satsHtml}
@@ -857,7 +850,7 @@
           const role = lang === 'zh' ? m.role_zh : m.role_en;
           const subtitle = [model || role, n?.active ? t('statusInProgress') : '', n?.concurrent || '']
             .filter(Boolean).join(' · ');
-          const provider = providerLabel(m, lang);
+          const provider = m.provider;
           const nextHtml = `<strong>${esc(m.name)}${provider ? ` · ${esc(provider)}` : ''}</strong><small>${esc(subtitle)}</small>`;
           if (nextHtml !== lastButtonHtml[id]) {
             b.innerHTML = nextHtml;
@@ -946,8 +939,8 @@
 
       function targetFrameMs() {
         if (drag || Math.abs(velocity) + Math.abs(tiltVelocity) > 0.00002) return 16;
-        if (windowFocused) return hasActivity() ? 33 : 50;
-        return hasActivity() ? 250 : 1000;
+        if (windowFocused) return 16;
+        return hasActivity() ? 16 : 33;
       }
 
       function cancelScheduled() {

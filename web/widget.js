@@ -32,7 +32,9 @@
 
       document.getElementById('widgetRings').innerHTML = (data.orbit?.nodes || []).map(n => {
         const burn = typeof n.burn_rate_pct_per_h === 'number' ? `−${n.burn_rate_pct_per_h.toFixed(1)}%/h` : '—';
-        const summary = n.source === 'codex_app_server' ? window.TriBodyCodexQuota.compact(n)
+        const summary = n.source === 'deepseek_api'
+          ? `<small>DeepSeek · ${t('dsBalance')}</small><small>${esc(n.shared_with ? t('dsShared') : n.balance_display || t(n.key_configured ? 'unknown' : 'dsKey'))}</small>`
+          : n.source === 'codex_app_server' ? window.TriBodyCodexQuota.compact(n)
           : `<small>${esc(i18n.activityLabel(n) || burn)}</small>${i18n.quotaPool(n) ? `<small>${esc(i18n.quotaPool(n))}</small>` : ''}`;
         return `<div class="popover-ring-item">${ringHtml(n.remaining_pct, n.color, n.pressure)}<strong>${esc(n.name)}</strong>${summary}</div>`;
       }).join('');

@@ -24,7 +24,7 @@ def api(path, timeout=.8):
 def health(needs_hub_switch=False):
     try:
         data = api('/api/health', .6)
-        if needs_hub_switch and data.get('ok') is True and data.get('hub_switch_version', 0) < 2:
+        if needs_hub_switch and data.get('ok') is True and data.get('hub_switch_version', 0) < 3:
             raise RuntimeError('当前后台版本不支持新版主星切换。请退出本项目的后台服务，再打开三体工作台。')
         return data.get('ok') is True and data.get('demo_mode') is False and 'read_only_client' in data
     except (OSError, ValueError, AttributeError):
@@ -155,6 +155,8 @@ def stop_service(proc):
 
 
 def launch_hub(cfg):
+    if cfg['roles']['hub']['provider'] == 'DeepSeek':
+        return  # Open the repository manually in Harness Desktop.
     codex = cfg['roles']['hub']['provider'] == 'Codex'
     if not codex and not APP.exists(): raise RuntimeError('未找到反重力桌面版 ' + str(APP))
     if codex:
@@ -225,7 +227,11 @@ def run(tray_only=False):
     if not health(needs_switch):
         service = launch_service(needs_switch)
     snapshot = state()
-    if snapshot is None or snapshot.get('config') != cfg:
+    # The live DSH card projects its running model over the saved executor.
+    saved = snapshot.get('config') if snapshot else None
+    if saved and 'configured_executor' in snapshot:
+        saved = dict(saved, roles=dict(saved['roles'], executor=snapshot['configured_executor']))
+    if saved != cfg:
         stop_service(service)
         raise RuntimeError('端口 8765 的服务无法确认属于本项目')
     windows = {}

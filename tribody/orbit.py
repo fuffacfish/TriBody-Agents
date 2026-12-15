@@ -119,6 +119,9 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
         if q.get("windows") or codex_quota:
             telemetry["quota_windows"] = q.get("windows", {})
 
+        if role_id == "hub" and rc.get("provider") == "DeepSeek":
+            # A previous session cannot identify the model chosen in Harness.
+            live_model = scheduler_model = ""
         preview_model = preview.get("model") if role_id == "executor" else None
         nodes.append({
             **telemetry,

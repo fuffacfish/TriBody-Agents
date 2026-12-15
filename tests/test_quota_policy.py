@@ -31,15 +31,30 @@ class QuotaPolicyTests(unittest.TestCase):
 
     def test_intervals_and_reset_wakeup(self):
         _atomic_write_json(self.path, dict(self.sample,attempt_at=self.now))
-        self.assertEqual(q.delay(self.path,now=self.now),600)
-        self.store.upsert_session("COL-EXE-1","executor","external","running")
-        self.assertEqual(q.delay(self.path,now=self.now),600)
-        self.store.upsert_session("RUN-X","executor","test","running")
         self.assertEqual(q.delay(self.path,now=self.now),180)
+        self.store.upsert_session("COL-EXE-1","executor","external","running")
+        self.assertEqual(q.delay(self.path,now=self.now),180)
+        self.store.upsert_session("RUN-X","executor","test","running")
+        self.assertEqual(q.delay(self.path,now=self.now),60)
+        self.store.upsert_session("RUN-X","executor","test","done")
+        self.assertEqual(q.delay(self.path,now=self.now+60),120)
         self.sample["windows"]["300"]["resets_at"]=self.now+20
         _atomic_write_json(self.path, dict(self.sample,attempt_at=self.now))
         self.assertEqual(q.delay(self.path,now=self.now),20)
         self.assertEqual(q.delay(self.path,now=self.now+21),0)
+
+    def test_poll_refreshes_at_interval(self):
+        for status, interval in [("running", 60), ("done", 180)]:
+            with self.subTest(status=status):
+                self.store.upsert_session("RUN-X", "executor", "test", status)
+                _atomic_write_json(self.path, dict(self.sample, attempt_at=self.now))
+                fetch = Mock(return_value=self.sample)
+                with patch("time.time", return_value=self.now + interval - 1):
+                    q.refresh(self.path, fetch)
+                fetch.assert_not_called()
+                with patch("time.time", return_value=self.now + interval):
+                    q.refresh(self.path, fetch)
+                fetch.assert_called_once()
 
     def test_timeout_does_not_extend_ttl(self):
         _atomic_write_json(self.path,self.sample)

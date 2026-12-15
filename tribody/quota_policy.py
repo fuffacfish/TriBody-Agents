@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from .config import _atomic_write_json
 from .store import _read_json
 
-IDLE, ACTIVE, PREFLIGHT, STALE, EXPIRE = 600, 180, 300, 900, 1800
+IDLE, ACTIVE, PREFLIGHT, STALE, EXPIRE = 180, 60, 300, 900, 1800
 MIN_SAMPLES = 5
 
 

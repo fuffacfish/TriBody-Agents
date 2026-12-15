@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -7,11 +8,12 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tribody import memory
 from tribody.__main__ import main
-from tribody.config import update_config
+from tribody.config import save_config, update_config
 from tribody.executor import dispatch_to_executor
 from tribody.providers import plan
 from tribody.store import TriBodyStore, utc_now
@@ -177,12 +179,13 @@ class Lessons(unittest.TestCase):
              patch("tribody.providers.agy_path", return_value="stub"), \
              patch("tribody.executor.plan", wraps=plan) as planner, \
              patch("tribody.executor.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
-            for provider in ("Codex", "Gemini"):
-                task = self.store.create_task("test", project="alpha", executor_mode=provider)
+            for mode in ("Codex", "Gemini", "Auto"):
+                task = self.store.create_task("test", project="alpha", executor_mode=mode)
 
-                def dispatch(execute=False):
+                def dispatch(execute=False, expect_provider=None):
                     return dispatch_to_executor(self.store, "configured", "work", self.a,
-                                                execute=execute, task_id=task["task_id"], expect_provider=provider)
+                                                execute=execute, task_id=task["task_id"],
+                                                expect_provider=expect_provider)
 
                 empty = dispatch()
                 self.assertNotIn("memory_sha256", empty)
@@ -191,7 +194,8 @@ class Lessons(unittest.TestCase):
                 self.assertNotIn("PRIVATE", str(preview))
                 self.assertEqual(empty["selection"]["complexity"], preview["selection"]["complexity"])
                 brief = planner.call_args.args[3]
-                actual = dispatch(True)
+                actual = dispatch(True, preview["selection"]["provider"])
+                self.assertTrue(actual["ok"], actual)
                 self.assertEqual(actual["memory_sha256"], preview["memory_sha256"])
                 self.assertEqual(brief, planner.call_args.args[3])
                 self.assertIn("PRIVATE", brief)
@@ -209,3 +213,86 @@ class Lessons(unittest.TestCase):
             result = dispatch(True)
             self.assertTrue(result["ok"])
             self.assertIn("memory_warning", result)
+
+    def test_deepseek_dispatch_memory_over_stdin(self):
+        self.add("GLOBAL_CARD", "global")
+        self.add("ALPHA_CARD architecture redesign")
+        self.add("OTHER_PROJECT", "alpha2")
+        (self.store.data_dir / "user_prefs.md").write_text("HUB_ONLY", encoding="utf-8")
+        task = self.store.create_task("work", project="alpha", executor_mode="DeepSeek")
+        brief = "work " + "x" * 32000
+        args = (self.store, "configured", brief, self.a)
+        options = {"task_id": task["task_id"]}
+        quota = dict(dsh_found=True, key_configured=True, status="pending")
+        with patch("tribody.executor.os", SimpleNamespace(name="nt", environ=os.environ)), \
+             patch("tribody.executor.pools", return_value={"DeepSeek": quota}), \
+             patch("tribody.executor.deepseek.balance_snapshot", return_value=quota), \
+             patch("tribody.executor.deepseek.refresh_balance", return_value=quota), \
+             patch("tribody.executor.deepseek.dsh_path", return_value="dsh"), \
+             patch("tribody.executor.deepseek.read_api_key", return_value="fake-test-key"), \
+             patch("tribody.executor.shutil.which", return_value="dsh"), \
+             patch("tribody.executor.plan", wraps=plan) as planner, \
+             patch("tribody.executor.subprocess.run") as run:
+            preview = dispatch_to_executor(*args, **options)
+            self.assertTrue(preview["selection"]["allowed"])
+            run.assert_not_called()
+
+            def echo(argv, **kwargs):
+                return subprocess.CompletedProcess(argv, 0, json.dumps(kwargs["input"]), "")
+
+            run.side_effect = echo
+            result = dispatch_to_executor(*args, **options, execute=True, expect_provider="DeepSeek")
+            self.assertTrue(result["ok"], result)
+            run.assert_called_once()
+            sent = run.call_args.kwargs["input"]
+            card = sent.split(brief, 1)[1]
+            self.assertEqual(sent.count("GLOBAL_CARD"), 1)
+            self.assertEqual(sent.count("ALPHA_CARD"), 1)
+            self.assertNotIn("GLOBAL_CARD", str(run.call_args.args[0]))
+            self.assertNotIn("ALPHA_CARD", str(run.call_args.args[0]))
+            self.assertNotIn("OTHER_PROJECT", sent)
+            self.assertNotIn("HUB_ONLY", sent)
+            digest = hashlib.sha256(card.encode()).hexdigest()
+            self.assertEqual(preview["memory_sha256"], digest)
+            self.assertEqual(result["memory_sha256"], digest)
+            self.assertEqual(planner.call_args.args[3], "work\n" + brief + card)
+            log = (self.store.data_dir / result["log_file"]).read_text(encoding="utf-8")
+            self.assertIn("[memory redacted]", log)
+            for record in (preview, result, log, self.store.scheduler_history()):
+                self.assertNotIn("ALPHA_CARD", str(record))
+                self.assertNotIn("GLOBAL_CARD", str(record))
+
+            run.reset_mock()
+            with patch.object(memory, "read", side_effect=OSError("ALPHA_CARD")):
+                degraded = dispatch_to_executor(*args, **options, execute=True, expect_provider="DeepSeek")
+            self.assertTrue(degraded["ok"])
+            run.assert_called_once()
+            self.assertTrue(run.call_args.kwargs["input"].endswith(brief))
+            self.assertEqual(degraded["memory_warning"], "memory skipped (OSError)")
+            self.assertNotIn("memory_sha256", degraded)
+            self.assertEqual(degraded["selection"]["complexity"], result["selection"]["complexity"])
+
+    def test_template_executor_dispatch_memory(self):
+        save_config(self.store.data_dir, {"executors": {"custom": {"command": ["worker", "{prompt}"]}}})
+        task = self.store.create_task("work", project="alpha")
+        self.add("TEMPLATE_CARD")
+        args = (self.store, "custom", "work", self.a)
+        options = {"task_id": task["task_id"]}
+        with patch("tribody.executor.shutil.which", return_value="worker"), \
+             patch("tribody.executor.subprocess.Popen") as detach, \
+             patch("tribody.executor.subprocess.run", side_effect=lambda argv, **_: subprocess.CompletedProcess(
+                 argv, 0, argv[1], ""
+             )) as run:
+            preview = dispatch_to_executor(*args, **options)
+            self.assertNotIn("TEMPLATE_CARD", str(preview))
+            with patch("tribody.executor.os", SimpleNamespace(name="nt", environ=os.environ)):
+                too_long = dispatch_to_executor(self.store, "custom", "x" * 32000, self.a, **options)
+            self.assertEqual(too_long["memory_warning"], "memory skipped (command length)")
+            result = dispatch_to_executor(*args, **options, execute=True, wait=False)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["memory_sha256"], preview["memory_sha256"])
+            detach.assert_not_called()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1].count("TEMPLATE_CARD"), 1)
+            log = (self.store.data_dir / result["log_file"]).read_text(encoding="utf-8")
+            self.assertNotIn("TEMPLATE_CARD", log)

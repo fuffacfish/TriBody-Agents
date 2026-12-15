@@ -93,6 +93,7 @@
             <div id="hubButtons" class="hub-buttons" role="group" aria-labelledby="hubTitle">
               <button type="button" data-hub-provider="Codex" aria-pressed="false" disabled>Codex</button>
               <button type="button" data-hub-provider="Gemini" aria-pressed="false" disabled>Gemini</button>
+              <button type="button" data-hub-provider="DeepSeek" aria-pressed="false" disabled>DeepSeek</button>
             </div>
             <small id="hubNote" role="status">正在连接监工台…</small>
             <a id="hubLocalLink" class="nav-link" data-i18n="hubOpenLocal" target="_blank" rel="noopener" hidden>打开本机监工台</a>
@@ -201,7 +202,8 @@
               <thead><tr>
                 <th scope="col" data-i18n="usageRunId">Run ID</th>
                 <th scope="col" data-i18n="usageModel">Model / effort</th>
-                <th scope="col" data-i18n="usageObserved">Observed quota usage</th>
+                <th scope="col" data-i18n="usageQuota">Quota usage</th>
+                <th scope="col" data-i18n="usageTokens">Token usage</th>
                 <th scope="col" data-i18n="usageResult">Status</th>
               </tr></thead>
               <tbody id="usageRuns"></tbody>

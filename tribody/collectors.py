@@ -121,11 +121,20 @@ class InboxCollector:
             )
             return True
         if kind == "tokens":
+            extra: dict[str, Any] = {}
+            companies = ev.get("companies")
+            if isinstance(companies, dict):
+                extra["companies"] = companies
+            for field in ("company", "provider", "model"):
+                value = ev.get(field)
+                if isinstance(value, str) and value.strip():
+                    extra[field] = value.strip()
             self.store.record_token_day(
                 date_str=str(ev.get("date", "")),
                 hub=int(ev.get("hub", 0)),
                 executor=int(ev.get("executor", 0)),
                 advisor=int(ev.get("advisor", 0)),
+                **extra,
             )
             return True
         return False

@@ -52,7 +52,7 @@ class HubSwitchTests(unittest.TestCase):
         })
         self.app = TriBodyApp(self.home)
         self.addCleanup(self.app.close)
-        for monitor in (self.app.monitor, self.app.codex_quota):
+        for monitor in (self.app.monitor, self.app.codex_quota, self.app.deepseek_balance):
             stub = patch.object(monitor, "configure")
             stub.start()
             self.addCleanup(stub.stop)

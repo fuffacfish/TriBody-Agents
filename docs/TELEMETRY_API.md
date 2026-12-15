@@ -63,7 +63,7 @@ Supported event objects (single JSON object or JSON array):
 - `GET /api/state` — Complete cockpit snapshot (`config`, `quotas`, `routing`, `tasks`, `decisions`, `sessions`, `dispatches`, `gates`, `orbit`). Append `?demo=1` or `?demo=0` to preview without mutating mode.
 - `GET /api/orbit` — Bounded 3D orbit projection (`nodes`, `satellites`, `links`, `events`).
 - `GET /api/remote-info` — LAN supervision status, local IPv4 addresses, and iPad-ready URLs.
-- `GET /api/tokens?days=7` — Daily stacked token series and role shares (`days` 1–90).
+- `GET /api/tokens?days=7` — Daily stacked token series, role totals/shares, and model-company totals (`companies`: `gemini`, `deepseek`, `gpt`, `claude`, `unknown`; each `series` row also carries `companies`) (`days` 1–90).
 - `GET /api/config` — Current `data/config.json`.
 
 ### Push Telemetry & Actions
@@ -73,7 +73,7 @@ Supported event objects (single JSON object or JSON array):
 - `POST /api/tasks` / `POST /api/tasks/update` — Create or update tasks (`status`, `stage`, `progress`, `rework_count`, `receipt_verified`).
 - `POST /api/decisions` / `POST /api/decisions/resolve` — Queue or resolve human-in-the-loop choices.
 - `POST /api/gates/reserve` — Record an Advisor gate (`event_id`, `gate`, `reason`). Duplicate event IDs return HTTP 409.
-- `POST /api/tokens` — Push daily token totals (`date`, `hub`, `executor`, `advisor`).
+- `POST /api/tokens` — Push daily token totals (`date`, `hub`, `executor`, `advisor`). Optional `companies` map or `company`/`provider`/`model` markers classify companies; role-only payloads are recorded as `unknown`.
 - `POST /api/demo/toggle` — Switch between synthetic Demo Mode and clean Live Mode (`{"enabled": true}`).
 
 ## CLI Equivalents
@@ -108,6 +108,9 @@ python3 -m tribody dispatch --from hub --to executor --kind dispatch "Build CSV 
 
 # Record a user-authorized Advisor consultation
 python3 -m tribody gate --event-id gate-001 --gate visual_or_tone --reason "Approve color contrast"
+
+# Idempotently attribute historical execution tokens to model companies (never changes day totals; non-RUN manual rows stay unknown)
+python3 -m tribody tokens migrate-companies
 
 # Create & verify a deterministic SHA-256 work receipt
 python3 -m tribody verify create --workspace . --task-id T-01 --out data/receipt-T01.json --command "python3 -m unittest discover -s tests"

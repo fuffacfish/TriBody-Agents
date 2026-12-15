@@ -16,10 +16,10 @@ from .config import (
 )
 from .lane import DEFAULT_LANE, LANES, LANE_POLICY, quick_ratio_stats, record_quick_check, run_quick_check
 from .probe import probe_environment, recommend_executor_profile
-from .executor import dispatch_to_executor, extract_tokens_used
+from .executor import dispatch_to_executor, extract_token_company, extract_tokens_used
 from .routing import evaluate_routing, reserve_advisor_gate
 from .server import run_server
-from .store import TriBodyStore
+from .store import COMPANY_IDS, TriBodyStore, classify_company
 from . import memory
 from .verify import create_receipt, verify_receipt
 
@@ -69,12 +69,17 @@ def _backfill_tokens(store: TriBodyStore) -> dict[str, int]:
     result = dict(scanned=0, recorded=0, skipped=0, total_tokens=0)
     for path in sorted((store.data_dir / "runs").glob("RUN-*.log")):
         result["scanned"] += 1
+        company = "unknown"
         try:
             date_str = dt.datetime.fromtimestamp(path.stat().st_mtime).date().isoformat()
-            tokens = extract_tokens_used(path.read_text(encoding="utf-8", errors="replace"))
+            text = path.read_text(encoding="utf-8", errors="replace")
+            tokens = extract_tokens_used(text)
+            company = extract_token_company(text)
         except OSError:
             tokens = None
-        if tokens is not None and store.add_tokens(date_str, "executor", tokens, event_key=path.stem)["recorded"]:
+        if tokens is not None and store.add_tokens(
+            date_str, "executor", tokens, event_key=path.stem, company=company,
+        )["recorded"]:
             result["recorded"] += 1
             result["total_tokens"] += tokens
         else:
@@ -98,7 +103,14 @@ def main(argv: list[str] | None = None) -> int:
     token_add.add_argument("--tokens", type=int, required=True)
     token_add.add_argument("--date", default=dt.date.today().isoformat())
     token_add.add_argument("--key")
+    token_add.add_argument("--company", choices=COMPANY_IDS)
+    token_add.add_argument("--provider")
+    token_add.add_argument("--model")
     token_sub.add_parser("backfill", help="Record measured counts from local Executor run logs")
+    token_sub.add_parser(
+        "migrate-companies",
+        help="Idempotently attribute historical daily token rows to model companies",
+    )
 
     probe = sub.add_parser("probe", help="Check CLI availability and sign-in hints without writing")
     probe.add_argument("--json", action="store_true")
@@ -271,8 +283,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "tokens":
         try:
-            result = (store.add_tokens(args.date, args.role, args.tokens, event_key=args.key)
-                      if args.token_cmd == "add" else _backfill_tokens(store))
+            if args.token_cmd == "add":
+                company = classify_company(
+                    provider=args.provider, model=args.model, company=args.company,
+                )
+                result = store.add_tokens(
+                    args.date, args.role, args.tokens, event_key=args.key, company=company,
+                )
+            elif args.token_cmd == "backfill":
+                result = _backfill_tokens(store)
+            else:
+                result = store.migrate_token_companies()
         except (OSError, ValueError) as exc:
             print(f"Tokens: {exc}" if isinstance(exc, ValueError) else "Tokens: could not update ledger", file=sys.stderr)
             return 1

@@ -35,8 +35,8 @@ EXECUTOR_PROFILES = {
         "visual_loop_effort": "persistent",
         "reuse_rounds_limit": 6,
         "rollout_mb_limit": 3.0,
-        "summary_en": "Astra 6.3 (contract & visual-loop): Gemini 4 Neon locks intent/boundaries; <=2KB brief may link spec.md; 3D/UI/charts use capped persistent + view_image self-check; audio/video uses native frames+audio.",
-        "summary_zh": "Astra 6.3（合约闭环模式）：由 Gemini 4 Neon 锁死意图与禁区；<=2KB 报文可外链 spec.md；3D/UI/图表走限时 persistent + 强制看图自修；音视频直开原生帧与音轨理解。"
+        "summary_en": "Astra 6.3 (contract & visual-loop): the selected Hub locks intent/boundaries; <=2KB brief may link spec.md; 3D/UI/charts use capped persistent + view_image self-check; audio/video uses native frames+audio.",
+        "summary_zh": "Astra 6.3（合约闭环模式）：由所选主控确认意图与禁区；<=2KB 报文可外链 spec.md；3D/UI/图表走限时 persistent + 强制看图自修；音视频直开原生帧与音轨理解。"
     }
 }
 

@@ -21,6 +21,126 @@ STAGE_DEFAULT_PROGRESS = {
     "review": 88,
     "done": 100,
 }
+COMPANY_IDS = ("gemini", "deepseek", "gpt", "claude", "unknown")
+KNOWN_COMPANY_IDS = ("gemini", "deepseek", "gpt", "claude")
+
+_COMPANY_PATTERNS = (
+    ("gemini", ("gemini",)),
+    ("deepseek", ("deepseek",)),
+    ("gpt", ("openai", "codex", "gpt")),
+    ("claude", ("anthropic", "claude")),
+)
+
+
+def _company_from_text(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return "unknown"
+    matches = [
+        company for company, markers in _COMPANY_PATTERNS
+        if any(marker in text for marker in markers)
+    ]
+    return matches[0] if len(matches) == 1 else "unknown"
+
+
+def classify_company(provider: Any = None, model: Any = None, company: Any = None) -> str:
+    """Map provider/model markers (case-insensitive) to Gemini, DeepSeek, GPT or Claude."""
+    explicit = str(company or "").strip().lower()
+    if explicit in COMPANY_IDS:
+        return explicit
+    by_provider = _company_from_text(provider)
+    by_model = _company_from_text(model)
+    if by_provider != "unknown" and by_model != "unknown":
+        return by_provider if by_provider == by_model else "unknown"
+    return by_provider if by_provider != "unknown" else by_model
+
+
+def empty_companies() -> dict[str, int]:
+    return {company: 0 for company in COMPANY_IDS}
+
+
+def normalize_companies(raw: Any, total: int) -> dict[str, int]:
+    """Return all five company buckets with a sum equal to the row total."""
+    total = max(0, int(total or 0))
+    out = empty_companies()
+    if isinstance(raw, dict):
+        for company in COMPANY_IDS:
+            value = raw.get(company, 0)
+            if value is None:
+                value = 0
+            if type(value) is not int or value < 0:
+                out["unknown"] = total
+                return out
+            out[company] = value
+        known = sum(out[company] for company in KNOWN_COMPANY_IDS)
+        if known > total:
+            out = empty_companies()
+            out["unknown"] = total
+            return out
+        if out["unknown"] > total - known:
+            out["unknown"] = total - known
+        remainder = total - sum(out.values())
+        if remainder > 0:
+            out["unknown"] += remainder
+        return out
+    out["unknown"] = total
+    return out
+
+
+def is_complete_companies(raw: Any, total: int) -> bool:
+    total = max(0, int(total or 0))
+    return (
+        isinstance(raw, dict)
+        and set(raw.keys()) == set(COMPANY_IDS)
+        and all(type(raw.get(company)) is int and raw[company] >= 0 for company in COMPANY_IDS)
+        and sum(raw[company] for company in COMPANY_IDS) == total
+    )
+
+
+COMPANIES_VERSION = 1
+
+
+def is_migrated_companies(row: Any) -> bool:
+    """Return True when a row was produced or recomputed by the company-aware logic."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("companies_version") != COMPANIES_VERSION:
+        return False
+    total = row.get("total")
+    if type(total) is not int or total < 0:
+        total = sum(
+            value for value in (row.get(role, 0) for role in ROLE_IDS)
+            if type(value) is int and value > 0
+        )
+    return is_complete_companies(row.get("companies"), total)
+
+
+def _day_companies(total: int, *, companies: Any = None, company: Any = None,
+                   provider: Any = None, model: Any = None) -> dict[str, int]:
+    if companies is not None:
+        if not isinstance(companies, dict):
+            raise ValueError("Expected companies to be an object")
+        out = empty_companies()
+        for key, value in companies.items():
+            if key not in COMPANY_IDS:
+                raise ValueError("Unknown company key")
+            if type(value) is not int or value < 0:
+                raise ValueError("Company token counts must be non-negative integers")
+            out[key] = value
+        if sum(out.values()) > total:
+            raise ValueError("Company token counts exceed daily total")
+        remainder = total - sum(out.values())
+        if remainder > 0:
+            out["unknown"] += remainder
+        return out
+    if any(value not in (None, "") for value in (company, provider, model)):
+        resolved = classify_company(provider=provider, model=model, company=company)
+        out = empty_companies()
+        out[resolved] = total
+        return out
+    out = empty_companies()
+    out["unknown"] = total
+    return out
 
 
 def utc_now() -> str:
@@ -130,6 +250,9 @@ class TriBodyStore:
         if config.get("hub_switch") and config["roles"]["hub"]["provider"] == "Codex":
             # One account, one collector. Keep the manual Gemini ledger untouched.
             quotas["hub"] = dict(quotas["executor"], shared_with="executor")
+        elif config.get("hub_switch") and config["roles"]["hub"]["provider"] == "DeepSeek":
+            from .deepseek import balance_snapshot
+            quotas["hub"] = balance_snapshot(self.data_dir, config)
         return quotas, antigravity
 
     def _manual_quotas(self) -> dict[str, Any]:
@@ -407,7 +530,21 @@ class TriBodyStore:
             if isinstance(raw, dict) and isinstance(raw.get("series"), list):
                 today = dt.date.today()
                 cutoff = (today - dt.timedelta(days=days - 1)).isoformat()
-                series = [row for row in raw["series"] if cutoff <= row.get("date", "") <= today.isoformat()]
+                series = []
+                companies = empty_companies()
+                for row in raw["series"]:
+                    if not isinstance(row, dict) or not (cutoff <= row.get("date", "") <= today.isoformat()):
+                        continue
+                    item = dict(row)
+                    total = item.get("total")
+                    if type(total) is not int or total < 0:
+                        total = sum(int(item.get(r, 0) or 0) for r in ROLE_IDS)
+                        total = max(0, total)
+                        item["total"] = total
+                    item["companies"] = normalize_companies(item.get("companies"), total)
+                    for company in COMPANY_IDS:
+                        companies[company] += item["companies"][company]
+                    series.append(item)
                 totals = {r: sum(int(row.get(r, 0)) for row in series) for r in ROLE_IDS}
                 grand = sum(totals.values())
                 shares = {r: (totals[r] / grand if grand else 0.0) for r in ROLE_IDS}
@@ -416,6 +553,7 @@ class TriBodyStore:
                     "days": days,
                     "totals": totals,
                     "shares": shares,
+                    "companies": companies,
                     "series": series,
                     "is_demo": False,
                 }
@@ -423,25 +561,44 @@ class TriBodyStore:
                 "days": days,
                 "totals": {"hub": 0, "executor": 0, "advisor": 0, "total": 0},
                 "shares": {"hub": 0.0, "executor": 0.0, "advisor": 0.0},
+                "companies": empty_companies(),
                 "series": [],
                 "is_demo": False,
             }
 
-    def record_token_day(self, date_str: str, hub: int, executor: int, advisor: int) -> dict[str, Any]:
+    def record_token_day(self, date_str: str, hub: int, executor: int, advisor: int, *,
+                         companies: dict[str, int] | None = None,
+                         company: str | None = None,
+                         provider: str | None = None,
+                         model: str | None = None) -> dict[str, Any]:
         from .quota_policy import writer
 
+        counts = {
+            "hub": max(0, int(hub)),
+            "executor": max(0, int(executor)),
+            "advisor": max(0, int(advisor)),
+        }
+        total = sum(counts.values())
+        company_counts = _day_companies(
+            total, companies=companies, company=company, provider=provider, model=model,
+        )
         self.data_dir.mkdir(parents=True, exist_ok=True)
         with _LOCK, writer(self.tokens_path, blocking=True):
             raw, days = self._token_history()
-            return self._save_token_day(raw, days, date_str, {
-                "hub": max(0, int(hub)), "executor": max(0, int(executor)), "advisor": max(0, int(advisor)),
-            })
+            return self._save_token_day(
+                raw, days, date_str, counts, company_counts, mark_migrated=True,
+            )
 
-    def add_tokens(self, date_str: str, role: str, delta: int, *, event_key: str | None = None) -> dict[str, Any]:
+    def add_tokens(self, date_str: str, role: str, delta: int, *, event_key: str | None = None,
+                   company: str | None = None) -> dict[str, Any]:
         from .quota_policy import writer
 
         if role not in ROLE_IDS or type(delta) is not int or delta <= 0:
             raise ValueError("Expected a valid role and a positive integer token count")
+        company_text = "" if company is None else str(company).strip().lower()
+        normalized_company = company_text or "unknown"
+        if normalized_company not in COMPANY_IDS:
+            raise ValueError("Expected a valid company: gemini, deepseek, gpt, claude or unknown")
         date = dt.date.fromisoformat(date_str)
         if date.isoformat() != date_str:
             raise ValueError("Expected a date in YYYY-MM-DD format")
@@ -456,17 +613,54 @@ class TriBodyStore:
                     return {"recorded": False}
                 raw["recorded_keys"] = [*keys, event_key][-1000:]
             existing = days.get(date_str, {})
+            had_existing = date_str in days and isinstance(existing, dict)
+            existing = existing if isinstance(existing, dict) else {}
             counts = {r: int(existing.get(r, 0)) for r in ROLE_IDS}
+            existing_total = sum(counts.values())
+            if "companies" in existing:
+                company_counts = normalize_companies(existing.get("companies"), existing_total)
+            else:
+                company_counts = empty_companies()
+                company_counts["unknown"] = existing_total
+            keep_migrated = (
+                had_existing
+                and existing.get("companies_version") == COMPANIES_VERSION
+                and is_complete_companies(existing.get("companies"), existing_total)
+            )
             counts[role] += delta
-            return {"recorded": True, "row": self._save_token_day(raw, days, date_str, counts)}
+            company_counts[normalized_company] += delta
+            return {
+                "recorded": True,
+                "row": self._save_token_day(
+                    raw, days, date_str, counts, company_counts,
+                    mark_migrated=(keep_migrated if had_existing else True),
+                ),
+            }
+
+    def migrate_token_companies(self) -> dict[str, Any]:
+        from .token_migration import migrate_token_companies
+
+        with _LOCK:
+            return migrate_token_companies(self)
 
     def _token_history(self) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         raw = _read_json(self.tokens_path, {})
         raw = raw if isinstance(raw, dict) else {}
         return raw, {row["date"]: row for row in raw.get("series", []) if "date" in row}
 
-    def _save_token_day(self, raw: dict, days: dict, date_str: str, counts: dict[str, int]) -> dict[str, Any]:
-        row = {"date": date_str, "label": date_str[5:], **counts, "total": sum(counts.values())}
+    def _save_token_day(self, raw: dict, days: dict, date_str: str, counts: dict[str, int],
+                        companies: dict[str, int] | None = None, *,
+                        mark_migrated: bool = False) -> dict[str, Any]:
+        total = sum(counts.values())
+        row = {
+            "date": date_str,
+            "label": date_str[5:],
+            **counts,
+            "companies": normalize_companies(companies, total),
+            "total": total,
+        }
+        if mark_migrated:
+            row["companies_version"] = COMPANIES_VERSION
         days[date_str] = row
         cutoff = (dt.date.today() - dt.timedelta(days=89)).isoformat()
         raw["series"] = [days[key] for key in sorted(days) if key >= cutoff][-90:]
