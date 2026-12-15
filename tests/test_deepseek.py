@@ -84,10 +84,19 @@ class DeepSeekTests(unittest.TestCase):
         pick = plan(self.cfg, pools, [], "", "Auto")
         self.assertEqual(set(pick["candidates"]), {"Codex", "Gemini"})
         self.assertNotEqual(pick["provider"], "DeepSeek")
-        for level in ("simple", "normal", "complex", "expert"):
+        for level, effort in {"simple": "low", "normal": "high", "complex": "max", "expert": "max"}.items():
             pick = plan(self.cfg, pools, [], "", "DeepSeek", level)
             self.assertTrue(pick["allowed"])
             self.assertEqual(pick["model"], "DeepSeek-V4.1-Flash")
+            self.assertEqual(pick["effort"], effort)
+        for model, normalized in (("deepseek-flash", "DeepSeek-V4.1-Flash"),
+                                  ("DeepSeek-V4-Pro", "DeepSeek-V4-Pro"),
+                                  ("deepseek-v4-pro", "DeepSeek-V4-Pro")):
+            self.assertEqual(plan(self.cfg, pools, [], "", "DeepSeek", "normal", model=model)["model"], normalized)
+        with self.assertRaises(ValueError):
+            plan(self.cfg, pools, [], "", "DeepSeek", "normal", effort="medium")
+        with self.assertRaises(ValueError):
+            plan(self.cfg, pools, [], "", "DeepSeek", "normal", model="unsupported-model")
         for field in ("key_configured", "dsh_found", "is_available"):
             q[field] = False
             self.assertFalse(plan(self.cfg, pools, [], "", "DeepSeek")["allowed"])
@@ -100,11 +109,30 @@ class DeepSeekTests(unittest.TestCase):
         preview = dispatch_to_executor(*args)
         self.http.assert_not_called()
         self.assertNotIn(self.marker, str(preview))
-        run.return_value = subprocess.CompletedProcess([], 0, '{"usage":{"input_tokens":5,"output_tokens":7}}', self.marker)
-        result = dispatch_to_executor(*args, execute=True, expect_provider="DeepSeek")
+        self.assertEqual(preview["selection"]["model"], "DeepSeek-V4.1-Flash")
+        self.assertNotIn("--patch", preview["argv"])
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            self.assertEqual(argv[argv.index("--profile") + 1], "headless")
+            self.assertEqual(argv[argv.index("--profile") + 2], "--patch")
+            patch_path = Path(argv[argv.index("--profile") + 3])
+            self.assertTrue(patch_path.is_file())
+            body = patch_path.read_text(encoding="utf-8")
+            for line in ("provider: deepseek-official", "model: deepseek-flash", "reasoningEffort: high"):
+                self.assertIn(line, body)
+            self.assertNotIn(self.marker, body)
+            seen["patch"] = patch_path
+            return subprocess.CompletedProcess([], 0, '{"usage":{"input_tokens":5,"output_tokens":7}}', self.marker)
+
+        run.side_effect = fake_run
+        result = dispatch_to_executor(*args, execute=True, complexity="normal", expect_provider="DeepSeek")
         self.assertTrue(result["ok"], result)
         argv = run.call_args.args[0]
-        self.assertEqual(argv[1:], "--profile headless --permission-mode workspace-write --approval-policy never --json -".split())
+        self.assertEqual(argv[argv.index("--profile") + 1], "headless")
+        self.assertEqual(argv[argv.index("--profile") + 2], "--patch")
+        self.assertEqual(argv[argv.index("--patch") + 2], "--permission-mode")
+        self.assertFalse(seen["patch"].exists())
         self.assertIn("简报", run.call_args.kwargs["input"])
         self.assertEqual(run.call_args.kwargs["env"][ds.KEY], self.marker)
         self.assertNotIn(self.marker, str((argv, result)))

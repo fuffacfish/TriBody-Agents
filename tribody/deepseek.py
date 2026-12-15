@@ -15,6 +15,32 @@ from .store import utc_now
 
 CACHE = "deepseek-balance.json"
 KEY = "DEEPSEEK_API_KEY"
+EFFORTS = ("low", "high", "max")
+PATCH_MODELS = {
+    "DeepSeek-V4.1-Flash": "deepseek-flash",
+    "deepseek-flash": "deepseek-flash",
+    "DeepSeek-V4-Pro": "deepseek-v4-pro",
+    "deepseek-v4-pro": "deepseek-v4-pro",
+}
+
+
+def write_effort_patch(runs_dir: Path, run_id: str, model: str, effort: str) -> Path:
+    if model not in PATCH_MODELS:
+        raise ValueError("Unsupported DeepSeek model")
+    if effort not in EFFORTS:
+        raise ValueError("Unsupported DeepSeek reasoning effort")
+    path = Path(runs_dir) / f"{run_id}.dsh-patch.yml"
+    content = (
+        "- id: agent-default-model\n"
+        '  name: "@deepseek-ai/dsh-agent-default-model"\n'
+        "  config:\n"
+        "    provider: deepseek-official\n"
+        f"    model: {PATCH_MODELS[model]}\n"
+        f"    reasoningEffort: {effort}\n"
+    )
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+    return path
 
 
 def _windows_launcher():

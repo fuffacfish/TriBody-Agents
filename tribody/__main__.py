@@ -176,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     p_disp.add_argument("--expect-provider", choices=("Gemini", "Codex", "DeepSeek"), help="Stop if the previewed provider changed")
     p_disp.add_argument("--complexity", choices=("simple", "normal", "complex", "expert"))
     p_disp.add_argument("--model", default=None, help="Override the Codex model")
-    p_disp.add_argument("--effort", choices=("low", "medium", "high"), help="Override model reasoning effort")
+    p_disp.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), help="Override model reasoning effort")
     p_disp.add_argument("--confirm-low-quota", action="store_true", help="Confirm dispatch below 5 percent or with unknown quota")
     p_disp.add_argument("--wait", action="store_true", help="Wait for executor completion and collect logs/receipt")
     p_disp.add_argument("--timeout", type=int, default=None, help="Execution timeout in seconds")

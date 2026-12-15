@@ -8,6 +8,14 @@ from .scheduler import choose, estimate, infer_complexity, pending_cost
 MODES = ("Codex", "Gemini", "DeepSeek", "Auto")
 AUTO_PROVIDERS = ("Codex", "Gemini")
 GEMINI = {k: "gemini-4-neon-" + k for k in ("low", "medium", "high", "xhigh")}
+DEEPSEEK_EFFORTS = {"simple": "low", "normal": "high", "complex": "max", "expert": "max"}
+DEEPSEEK_REASONING_EFFORTS = ("low", "high", "max")
+DEEPSEEK_MODELS = {
+    "DeepSeek-V4.1-Flash": "DeepSeek-V4.1-Flash",
+    "deepseek-flash": "DeepSeek-V4.1-Flash",
+    "DeepSeek-V4-Pro": "DeepSeek-V4-Pro",
+    "deepseek-v4-pro": "DeepSeek-V4-Pro",
+}
 
 
 def agy_path():
@@ -40,7 +48,13 @@ def plan(config, readings, rows, brief, mode, complexity=None, model=None, effor
         is_g = provider == "Gemini"
         q = readings[provider]
         if provider == "DeepSeek":
+            if effort is not None and effort not in DEEPSEEK_REASONING_EFFORTS:
+                raise ValueError("Unsupported DeepSeek reasoning effort")
+            if model is not None and model not in DEEPSEEK_MODELS:
+                raise ValueError("Unsupported DeepSeek model")
             pick = choose(brief, {}, complexity=level)
+            ds_effort = effort or DEEPSEEK_EFFORTS[level]
+            ds_model = DEEPSEEK_MODELS[model] if model is not None else "DeepSeek-V4.1-Flash"
             allowed = True
             reason = "DeepSeek DSH · " + (q.get("balance_display") or "ready")
             if not (q["dsh_found"] if "dsh_found" in q else deepseek.dsh_path(config)):
@@ -50,8 +64,8 @@ def plan(config, readings, rows, brief, mode, complexity=None, model=None, effor
             elif q.get("status") == "ok" and q.get("is_available") is False and not confirm:
                 allowed, reason = False, "DeepSeek balance depleted; confirmation required"
             pick.update(provider=provider, mode=mode, allowed=allowed, reason=reason,
-                        model="DeepSeek-V4.1-Flash",
-                        effort=None, estimate_pct={}, pending_pct={}, projected_pct=None,
+                        model=ds_model,
+                        effort=ds_effort, estimate_pct={}, pending_pct={}, projected_pct=None,
                         cache_state=q.get("status", "pending"), warning=None)
             candidates[provider] = pick
             continue
@@ -125,7 +139,8 @@ def describe(store, cfg, quotas, routing):
         elif routing.get("tier") not in ("hub_thin", "advisor_thin_hub"):
             routing["tier"] = "adaptive"
     if provider == "DeepSeek":
-        policy.update(default_model="DeepSeek-V4.1-Flash", attack_model="DeepSeek-V4-Pro")
+        policy.update(default_model="DeepSeek-V4.1-Flash", attack_model="DeepSeek-V4.1-Flash",
+                      efforts=dict(DEEPSEEK_EFFORTS))
         routing.update(executor_profile="deepseek", profile_summary_zh="DeepSeek DSH · 按量 API",
                        profile_summary_en="DeepSeek DSH · Metered API",
                        summary_zh="执行 DeepSeek · 按量 API，仅手动切换。自动选择仅使用 Codex 和 Gemini。",

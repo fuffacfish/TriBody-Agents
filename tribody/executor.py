@@ -217,6 +217,12 @@ def dispatch_to_executor(
     runs_dir = store.data_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     log_path = runs_dir / f"{run_id}.log"
+    patch_path = None
+    if executor_name == "deepseek" and selection:
+        patch_path = deepseek.write_effort_patch(runs_dir, run_id, selection["model"],
+                                                 selection["effort"] or "high")
+        at = run_argv.index("--profile") + 2
+        run_argv[at:at] = ["--patch", str(patch_path)]
 
     # Ensure linked task exists if not provided
     if not task_id:
@@ -316,6 +322,9 @@ def dispatch_to_executor(
         if key:
             out_s, err_s = out_s.replace(key, "[REDACTED]"), err_s.replace(key, "[REDACTED]")
         log_body = _truncate_bytes(f"TIMEOUT after {eff_timeout}s\n{out_s}\n{err_s}", max_log)
+    finally:
+        if patch_path is not None:
+            patch_path.unlink(missing_ok=True)
 
     log_path.write_text(log_body, encoding="utf-8")
     token_warning = {}
