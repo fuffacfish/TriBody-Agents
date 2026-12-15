@@ -68,7 +68,7 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
         for s in sessions:
             if s.get("role") != role_id or s.get("status") != "running":
                 continue
-            if role_id == "executor" and rc.get("provider") == "Gemini" and str(s.get("session_id","")).startswith("COL-EXE-"):
+            if role_id == "executor" and rc.get("provider") in ("Gemini", "DeepSeek") and str(s.get("session_id","")).startswith("COL-EXE-"):
                 continue
             sid = str(s.get("session_id") or "")
             scheduler_model = scheduler_model or run_models.get(sid, "")
@@ -113,6 +113,9 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
             telemetry = {"activity": "running" if sats else state, "pool": q.get("pool")}
         if role_id == "executor" and not is_demo and uses_codex(config):
             telemetry["active_session_count"] = active_sessions
+        if q.get("source") == "deepseek_api":
+            telemetry.update(balance_status=q.get("status"), **{k: q.get(k) for k in
+                             ("balance_display", "currency", "total_balance", "key_configured", "dsh_found")})
         if q.get("windows") or codex_quota:
             telemetry["quota_windows"] = q.get("windows", {})
 

@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import deepseek
 from .store import TriBodyStore, utc_now
 from .providers import agy_path, plan, pools
 from .scheduler import quota_windows, window_cost
@@ -62,9 +63,20 @@ def extract_tokens_used(text: str) -> int | None:
     codex = list(re.finditer(
         r"(?m)^[ \t]*tokens used\s*\r?\n\s*([0-9]+(?:,[0-9]{3})*)\s*(?=\Z|^--- STDERR ---$)", text
     ))
-    matches = codex or list(re.finditer(r'(?<!\\)"total_tokens"\s*:\s*([0-9]+)(?=\s*(?:[,}]|\Z))', text))
+    matches = codex or list(re.finditer(r'(?<!\\)"(?:total_tokens|totalTokens)"\s*:\s*([0-9]+)(?=\s*(?:[,}]|\Z))', text))
     if not matches:
-        return None
+        totals = []
+        def usage(obj):
+            a, b = obj.get("input_tokens"), obj.get("output_tokens")
+            if type(a) is int and type(b) is int and min(a, b) >= 0:
+                totals.append(a + b)
+            return obj
+        for line in text.splitlines():
+            try:
+                json.loads(line, object_hook=usage)
+            except (ValueError, RecursionError):
+                continue
+        return sum(totals) or None
     try:
         value = int(matches[-1].group(1).replace(",", ""))
     except ValueError:
@@ -99,25 +111,27 @@ def dispatch_to_executor(
         raise ValueError("Nested dispatch is disabled")
     config = store.get_config()
     brief = prompt
-    if config.get("hub_switch"):
-        if executor_name not in ("codex", "gemini", "auto", "configured"):
-            raise ValueError("Only configured Codex and Gemini executors are allowed")
+    requested = "DeepSeek" if executor_name == "deepseek" else executor_name.title()
+    mode = None
+    if config.get("hub_switch") or executor_name == "deepseek":
+        if executor_name not in ("codex", "gemini", "deepseek", "auto", "configured"):
+            raise ValueError("Unsupported executor")
         task = next((t for t in store.get_tasks() if t["task_id"] == task_id), None) if task_id else None
         if task_id and not task:
             return {"ok": False, "state": "unknown_task"}
         mode = (task.get("executor_mode", "Codex") if task else
-                config.get("executor_mode", "Codex") if executor_name == "configured" else executor_name.title())
+                config.get("executor_mode", "Codex") if executor_name == "configured" else requested)
         # Older Hub prompts hard-code --exec codex. A recorded task always wins.
-        if executor_name in ("gemini", "auto") and executor_name.title() != mode:
+        if executor_name in ("gemini", "deepseek", "auto") and requested != mode:
             return {"ok": False, "state": "task_executor_mismatch"}
         executor_name = "codex"
-        if "exec" not in config.get("executors", {}).get("codex", {}).get("command", []) and mode != "Codex":
+        if "exec" not in config.get("executors", {}).get("codex", {}).get("command", []) and mode not in ("Codex", "DeepSeek"):
             raise ValueError("Unsupported executor template")
         if execute:
             prompt = "[TriBody Executor] 你是独立执行会话。直接完成下方任务并报告结果，禁止再次派单或启动子代理。\n" + prompt
     spec = config.get("executors", {}).get(executor_name) or DEFAULT_EXECUTOR_CFG
     template = spec.get("command", [])
-    managed = (config.get("hub_switch") and executor_name == "codex"
+    managed = mode == "DeepSeek" or (config.get("hub_switch") and executor_name == "codex"
                and isinstance(template, list) and "exec" in template)
     selection = None
     if managed:
@@ -131,7 +145,10 @@ def dispatch_to_executor(
                 model = config.get("routing", {}).get("legacy_executor_model", "gpt-6-sol")
                 effort = "high"
         readings = pools(store, config)
-        if execute:
+        if execute and mode == "DeepSeek":
+            if readings[mode]["dsh_found"] and expect_provider in (None, mode):
+                readings[mode] = deepseek.balance_snapshot(store.data_dir, config, refresh=True)
+        elif execute:
             from .quota_policy import refresh_for_dispatch
             if refresh_for_dispatch(store, config, mode, readings):
                 readings = pools(store, config)
@@ -140,7 +157,11 @@ def dispatch_to_executor(
         executor_name = provider.lower()
         quota = readings[provider]
         wait = True
-    if selection and executor_name == "gemini":
+    if executor_name == "deepseek":
+        spec = config.get("executors", {}).get("deepseek", {})
+        argv = [deepseek.dsh_path(config) or "dsh", "--profile", "headless", "--permission-mode",
+                "workspace-write", "--approval-policy", "never", "--json", "-"]
+    elif selection and executor_name == "gemini":
         argv = [agy_path() or "agy", "--sandbox", "--model", selection["model"],
                 "--output-format", "json", "--print", prompt]
     else:
@@ -168,6 +189,9 @@ def dispatch_to_executor(
         return {"ok": False, "state": "quota_confirmation_required", "selection": selection,
                 "error": selection["reason"]}
 
+    key = deepseek.read_api_key() if executor_name == "deepseek" else None
+    if executor_name == "deepseek" and not key:
+        return {"ok": False, "state": "missing_key"}
     binary = shutil.which(argv[0])
     if not binary and Path(argv[0]).suffix.lower() == ".ps1" and Path(argv[0]).is_file():
         binary = str(Path(argv[0]).resolve())
@@ -233,6 +257,9 @@ def dispatch_to_executor(
 
     # Clean environment: do not inject or copy custom tokens; only ensure UTF-8
     env = dict(os.environ)
+    env.pop(deepseek.KEY, None)
+    if key:
+        env[deepseek.KEY] = key
     env["PYTHONUTF8"] = "1"
     env["TRIBODY_EXECUTOR_CHILD"] = "1"
     if not wait:
@@ -266,7 +293,7 @@ def dispatch_to_executor(
             run_argv,
             cwd=str(workspace),
             env=env,
-            stdin=subprocess.DEVNULL,
+            **({"input": prompt} if key else {"stdin": subprocess.DEVNULL}),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -275,15 +302,19 @@ def dispatch_to_executor(
         )
         returncode = proc.returncode
         combined = f"--- STDOUT ---\n{proc.stdout}\n--- STDERR ---\n{proc.stderr}\n"
+        if key:
+            combined = combined.replace(key, "[REDACTED]")
         tokens = extract_tokens_used(combined)
         log_body = _truncate_bytes(combined, max_log)
         final_state = "done_unverified" if proc.returncode == 0 else "failed"
     except OSError as exc:
-        log_body = str(exc)
+        log_body = "DSH launch failed" if key else str(exc)
     except subprocess.TimeoutExpired as exc:
         final_state = "timeout"
         out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        if key:
+            out_s, err_s = out_s.replace(key, "[REDACTED]"), err_s.replace(key, "[REDACTED]")
         log_body = _truncate_bytes(f"TIMEOUT after {eff_timeout}s\n{out_s}\n{err_s}", max_log)
 
     log_path.write_text(log_body, encoding="utf-8")

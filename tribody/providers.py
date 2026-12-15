@@ -1,10 +1,12 @@
 """Executor pools are separate from the Hub and from the two role cards."""
 from pathlib import Path
 import shutil
+from . import deepseek
 from .lane import LANE_POLICY
 from .scheduler import choose, estimate, infer_complexity, pending_cost
 
-MODES = ("Codex", "Gemini", "Auto")
+MODES = ("Codex", "Gemini", "DeepSeek", "Auto")
+AUTO_PROVIDERS = ("Codex", "Gemini")
 GEMINI = {k: "gemini-4-neon-" + k for k in ("low", "medium", "high", "xhigh")}
 
 
@@ -23,7 +25,8 @@ def pools(store, config, quotas=None):
         else:
             shadow = dict(config, roles={"hub": {"provider": "Gemini"}})
             gemini = usage_snapshot(store.data_dir, shadow, {})[0].get("hub", {})
-    return {"Codex": quotas.get("executor", {}), "Gemini": gemini}
+    return {"Codex": quotas.get("executor", {}), "Gemini": gemini,
+            "DeepSeek": deepseek.balance_snapshot(store.data_dir, config)}
 
 
 def plan(config, readings, rows, brief, mode, complexity=None, model=None, effort=None, confirm=False):
@@ -33,9 +36,25 @@ def plan(config, readings, rows, brief, mode, complexity=None, model=None, effor
     if mode == "Auto" and model:
         raise ValueError("Use a fixed executor for manual model selection")
     candidates = {}
-    for provider in (MODES[:2] if mode == "Auto" else [mode]):
+    for provider in (AUTO_PROVIDERS if mode == "Auto" else [mode]):
         is_g = provider == "Gemini"
         q = readings[provider]
+        if provider == "DeepSeek":
+            pick = choose(brief, {}, complexity=level)
+            allowed = True
+            reason = "DeepSeek DSH · " + (q.get("balance_display") or "ready")
+            if not (q["dsh_found"] if "dsh_found" in q else deepseek.dsh_path(config)):
+                allowed, reason = False, "DSH CLI not found"
+            elif not (q["key_configured"] if "key_configured" in q else deepseek.api_key_present()):
+                allowed, reason = False, "DEEPSEEK_API_KEY not set"
+            elif q.get("status") == "ok" and q.get("is_available") is False and not confirm:
+                allowed, reason = False, "DeepSeek balance depleted; confirmation required"
+            pick.update(provider=provider, mode=mode, allowed=allowed, reason=reason,
+                        model="deepseek-chat" if level in ("simple", "normal") else "deepseek-reasoner",
+                        effort=None, estimate_pct={}, pending_pct={}, projected_pct=None,
+                        cache_state=q.get("status", "pending"), warning=None)
+            candidates[provider] = pick
+            continue
         pick = choose(brief, q, complexity=level, model=None if is_g else model, effort=effort,
                       confirmed_low_quota=confirm, stale_seconds=config.get("routing", {}).get("quota_stale_after_seconds", 21600))
         remain = pick["quota_remaining_pct"]
@@ -102,6 +121,12 @@ def describe(store, cfg, quotas, routing):
         routing["summary_zh"] = f"执行器 {mode} · 常规任务预计使用 {provider}。低于 30% 优先换池，低于 5% 或额度未知需确认。Claude 仅经授权咨询。"
         routing["summary_en"] = f"Executor {mode} · Normal task preview: {provider}. Claude requires authorization."
         routing["tier"] = "adaptive" if pick["allowed"] else "quota_confirmation"
+    if provider == "DeepSeek":
+        policy.update(default_model="deepseek-chat", attack_model="deepseek-reasoner")
+        routing.update(executor_profile="deepseek", profile_summary_zh="DeepSeek DSH · 按量 API",
+                       profile_summary_en="DeepSeek DSH · Metered API",
+                       summary_zh="执行 DeepSeek · 按量 API，仅手动切换。自动选择仅使用 Codex 和 Gemini。",
+                       summary_en="Executor DeepSeek · Metered API, manual only. Auto uses Codex and Gemini only.")
     if pick["warning"] == "low":
         routing["summary_zh"] += " 当前额度紧张，保留任务需要的推理强度。"
     return readings

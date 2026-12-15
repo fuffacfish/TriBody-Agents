@@ -214,7 +214,15 @@ class TriBodyApp:
             snap["executor_mode"] = routing["executor_mode"]
             snap["executor_provider"] = provider
             snap["executor_pools"] = readings
-            if provider == "Gemini":
+            snap["deepseek_balance"] = dict(readings["DeepSeek"], can_configure=False)
+            if provider == "DeepSeek":
+                quotas["executor"] = dict(readings["DeepSeek"])
+                quotas["hub"] = dict(quotas["hub"])
+                quotas["hub"].pop("shared_with", None)
+                model = active["model"] if active else routing["executor_preview"]["model"]
+                snap["config"] = dict(config, roles=dict(config["roles"], executor=dict(
+                    config["roles"]["executor"], provider=provider, model=model)))
+            elif provider == "Gemini":
                 quotas["executor"] = dict(readings["Gemini"])
                 if snap["hub_provider"] == "Gemini":
                     quotas["executor"]["shared_with"] = "hub"
@@ -226,7 +234,7 @@ class TriBodyApp:
         snap["lane"] = config.get("lane", DEFAULT_LANE)
         snap["lane_stats"] = quick_ratio_stats(None if use_demo else self.store)
         snap["orbit"] = project_orbit(snap)
-        if not use_demo:
+        if not use_demo and snap.get("executor_provider") != "DeepSeek":
             snap["config"] = config
         return snap
 
@@ -414,6 +422,8 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                     snap["hub_local_url"] = f"http://127.0.0.1:{self.server.server_address[1]}/"
                 snap["read_only_client"] = app.read_only_lan and not self._is_loopback()
                 snap["can_configure_antigravity"] = self._local_settings() and not (app.demo_mode or snap["is_demo"])
+                if "deepseek_balance" in snap:
+                    snap["deepseek_balance"]["can_configure"] = self._local_settings() and not app.demo_mode
                 if "codex_quota" in snap:
                     snap["codex_quota"]["can_configure"] = self._local_settings()
                 self._send_json(snap)
@@ -513,6 +523,13 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                         raise ValueError("enabled must be a boolean")
                     app.configure(patch={"collectors": {"antigravity": {"enabled": body["enabled"]}}})
                     self._send_json({"ok": True, "enabled": body["enabled"]})
+                    return
+                if path == "/api/deepseek-balance/refresh":
+                    if not self._local_settings() or self.headers.get("X-TriBody-Local") != "1" or app.demo_mode:
+                        self._send_json({"ok": False, "error": "local_live_only"}, HTTPStatus.FORBIDDEN)
+                        return
+                    from .deepseek import refresh_balance
+                    self._send_json(refresh_balance(app.store.data_dir))
                     return
                 if path in ("/api/codex-quota", "/api/codex-quota/refresh"):
                     if (not self._local_settings() or self.headers.get("X-TriBody-Local") != "1"

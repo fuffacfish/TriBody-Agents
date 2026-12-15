@@ -1,0 +1,113 @@
+"""Offline regression tests for the manual-only DeepSeek executor."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+
+from tribody import deepseek as ds
+from tribody.config import update_config
+from tribody.executor import dispatch_to_executor, extract_tokens_used
+from tribody.providers import plan
+from tribody.store import TriBodyStore, utc_now
+
+
+class DeepSeekTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.cfg = update_config(self.home, {"hub_switch": {"gemini_model": "Gemini 4 Neon"}})
+        self.store = TriBodyStore(self.home)
+        self.marker = "private-test-marker"
+        self.bin = self.home / "dsh.cmd"
+        self.bin.touch()
+        env = patch.dict(os.environ, {ds.KEY: self.marker, "TRIBODY_DSH_BIN": str(self.bin),
+                                      "TRIBODY_EXECUTOR_CHILD": "0"})
+        env.start()
+        self.addCleanup(env.stop)
+        network = patch("urllib.request.urlopen")
+        self.http = network.start()
+        self.addCleanup(network.stop)
+        self.body = self.http.return_value.__enter__.return_value.read
+        self.body.return_value = json.dumps({"is_available": True, "balance_infos": [
+            {"currency": "USD", "total_balance": "10"},
+            {"currency": "CNY", "total_balance": "28.50", "extra": self.marker}]})
+
+    def test_discovery(self):
+        other = self.home / "other.cmd"
+        other.touch()
+        cfg = {"executors": {"deepseek": {"command": [str(other)]}}}
+        with patch("shutil.which", return_value="on-path"):
+            self.assertEqual(ds.dsh_path(cfg), str(self.bin))
+            del os.environ["TRIBODY_DSH_BIN"]
+            self.assertEqual(ds.dsh_path(cfg), str(other))
+            self.assertEqual(ds.dsh_path(), "on-path")
+        self.assertNotIn(str(Path.home()), Path(ds.__file__).read_text(encoding="utf8"))
+
+    def test_cache(self):
+        self.assertEqual(ds.balance_snapshot(self.home)["status"], "pending")
+        self.http.assert_not_called()
+        self.assertEqual(ds.balance_snapshot(self.home, refresh=True)["balance_display"], "¥28.50")
+        request = self.http.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer " + self.marker)
+        self.assertEqual(request.get_method(), "GET")
+        ds.balance_snapshot(self.home, refresh=True)
+        self.http.assert_called_once()
+        self.assertNotIn(self.marker, (self.home / ds.CACHE).read_text(encoding="utf8"))
+        self.body.return_value = '{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"10"}]}'
+        with patch.object(ds.time, "time", return_value=4102444800):
+            self.assertEqual(ds.balance_snapshot(self.home, refresh=True)["balance_display"], "$10.00")
+
+    def test_failures(self):
+        with patch.object(ds, "read_api_key", return_value=None):
+            self.assertEqual(ds.fetch_deepseek_balance()["status"], "missing_key")
+        self.http.assert_not_called()
+        self.body.return_value = "broken"
+        self.assertEqual(ds.fetch_deepseek_balance()["status"], "invalid_response")
+        for error, status in [(HTTPError("", 401, self.marker, {}, None), "auth_required"),
+                              (HTTPError("", 403, self.marker, {}, None), "auth_required"),
+                              (URLError(self.marker), "network_error"), (TimeoutError(), "timeout")]:
+            self.http.side_effect = error
+            result = ds.refresh_balance(self.home)
+            self.assertEqual(result["status"], status)
+            self.assertNotIn(self.marker, str(result))
+            self.assertNotIn(self.marker, (self.home / ds.CACHE).read_text(encoding="utf8"))
+
+    def test_manual_only(self):
+        low = dict(remaining_pct=2, synced_at=utc_now(), window_label="5h")
+        q = dict(key_configured=True, dsh_found=True, status="ok", is_available=True)
+        pools = dict(Codex=low, Gemini=low, DeepSeek=q)
+        pick = plan(self.cfg, pools, [], "", "Auto")
+        self.assertEqual(set(pick["candidates"]), {"Codex", "Gemini"})
+        self.assertNotEqual(pick["provider"], "DeepSeek")
+        for level in ("simple", "normal", "complex", "expert"):
+            pick = plan(self.cfg, pools, [], "", "DeepSeek", level)
+            self.assertTrue(pick["allowed"])
+            self.assertEqual(pick["model"], "deepseek-chat" if level in ("simple", "normal") else "deepseek-reasoner")
+        for field in ("key_configured", "dsh_found", "is_available"):
+            q[field] = False
+            self.assertFalse(plan(self.cfg, pools, [], "", "DeepSeek")["allowed"])
+            self.assertEqual(plan(self.cfg, pools, [], "", "DeepSeek", confirm=True)["allowed"], field == "is_available")
+            q[field] = True
+
+    @patch("tribody.executor.subprocess.run")
+    def test_dispatch(self, run):
+        args = (self.store, "deepseek", "简报", self.home)
+        preview = dispatch_to_executor(*args)
+        self.http.assert_not_called()
+        self.assertNotIn(self.marker, str(preview))
+        run.return_value = subprocess.CompletedProcess([], 0, '{"usage":{"input_tokens":5,"output_tokens":7}}', self.marker)
+        result = dispatch_to_executor(*args, execute=True, expect_provider="DeepSeek")
+        self.assertTrue(result["ok"], result)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[1:], "--profile headless --permission-mode workspace-write --approval-policy never --json -".split())
+        self.assertIn("简报", run.call_args.kwargs["input"])
+        self.assertEqual(run.call_args.kwargs["env"][ds.KEY], self.marker)
+        self.assertNotIn(self.marker, str((argv, result)))
+        self.assertNotIn(self.marker, (self.home / result["log_file"]).read_text(encoding="utf8"))
+        self.assertEqual(self.store.get_tokens()["totals"]["executor"], 12)
+        self.assertEqual(extract_tokens_used('{"totalTokens":42}'), 42)

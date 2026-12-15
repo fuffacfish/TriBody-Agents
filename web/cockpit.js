@@ -76,7 +76,16 @@
     return `${Math.floor(sec / 3600)}h`;
   }
 
-  function svgRing(pct, color, pressure) {
+  function shortBalance(n) {
+    if (!n.balance_display) return 'DS';
+    const value = n.balance_display.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+    return value.length <= 7 ? value : 'DS';
+  }
+
+  function svgRing(pct, color, pressure, node) {
+    const ds = node?.source === 'deepseek_api';
+    const balance = ds && (!node.key_configured ? (i18n.getLang() === 'zh' ? '未配' : 'Key')
+      : node.balance_display ? shortBalance(node) : 'API');
     const hasPct = typeof pct === 'number' && Number.isFinite(pct);
     const val = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
     const offset = 100 - val;
@@ -88,7 +97,7 @@
           <circle class="ring-arc" data-pressure="${esc(pressure)}" cx="36" cy="36" r="30" pathLength="100"
             style="stroke-dashoffset:${offset.toFixed(1)};opacity:${hasPct ? 1 : 0.15}"/>
         </svg>
-        <span class="ring-center">${label}</span>
+        <span class="ring-center${ds ? ' ds-value' : ''}">${esc(balance || label)}</span>
       </div>
     `;
   }
@@ -220,6 +229,8 @@
     const note = $('execNote');
     note.title = mode ? t('execHelp') : '';
     note.textContent = executorError ? t('hubSwitchFailed') : !mode ? t('execWaiting') :
+      mode === 'DeepSeek' ? (!state.deepseek_balance?.dsh_found ? t('dsMissing') :
+        !state.deepseek_balance.key_configured ? t('dsKey') : !pick?.allowed ? t('dsEmpty') : t('dsMetered')) :
       [t('execNormal').replace('{provider}', provider), shared && t('execShared'),
        !pick?.allowed && t('execConfirm'), pick?.allowed && pick.warning === 'low' && t('execLow')]
         .filter(Boolean).join(' · ');
@@ -362,12 +373,13 @@
       void refresh();
     }
   }
+  let balancePending = false;
   function renderQuotas() {
     const nodes = state?.orbit?.nodes || [];
     const lang = i18n.getLang();
     const ro = !!state?.read_only_client;
     const auto = state.antigravity?.enabled && !state.is_demo ? { ...state.antigravity.roles } : {};
-    if (state.codex_quota?.enabled || state.executor_provider === 'Gemini') auto.executor = 'managed';
+    if (state.codex_quota?.enabled || ['Gemini', 'DeepSeek'].includes(state.executor_provider)) auto.executor = 'managed';
     if(state.hub_provider==='Codex') auto.hub='shared';
     const roleSelect = $('quotaForm').elements.namedItem('role');
     for (const option of roleSelect.options) option.disabled = !!auto[option.value];
@@ -384,7 +396,10 @@
       const count = n.active_session_count ?? i18n.sessionCount(n);
       const sessions = t('quotaSessions').replace('{n}', count);
       const shared = n.shared_with === 'hub' ? 'quotaSharedHub' : 'quotaSharedExecutor';
-      const footer = n.shared_with ? [t('quotaShared'), t(shared)] :
+      const ds = n.source === 'deepseek_api';
+      const amount = ds && (!n.key_configured ? t('dsKey') : n.balance_display ||
+        t(n.balance_status === 'auth_required' ? 'dsAuth' : n.balance_status === 'pending' ? 'dsPending' : 'dsFailed'));
+      const footer = ds ? ['DeepSeek', 'DSH'] : n.shared_with ? [t('quotaShared'), t(shared)] :
         [agy ? 'agy' : n.provider, activity, n.activity === 'running' ? count : activity ? '' : sessions];
       const syncAt = n.synced_at || codex?.last_success_at;
       const synced = codexQuota.beijingTime(syncAt);
@@ -400,7 +415,11 @@
       const syncStatus = busy ? t('codexChecking') : statusKey ? t(statusKey) : '';
       const refreshTitle = [syncTitle, syncStatus].filter(Boolean).join(' · ');
       let action = '';
-      if (codex?.enabled && codex.can_configure && !ro) {
+      if (ds) {
+        if (state.deepseek_balance?.can_configure && !ro) {
+          action = `<button type="button" class="ghost" data-ds-refresh ${balancePending ? 'disabled' : ''}>${t('codexRefresh')}</button>`;
+        }
+      } else if (codex?.enabled && codex.can_configure && !ro) {
         action = `<button type="button" class="ghost" data-codex-action="refresh" title="${esc(refreshTitle)}" ${busy ? 'disabled' : ''}>${t('codexRefresh')}</button>`;
       } else if (!auto[n.id] && !n.shared_with && !ro) {
         action = `<button type="button" class="ghost" data-edit-quota="${esc(n.id)}">${t('calibrateBtn')}</button>`;
@@ -418,12 +437,15 @@
               <strong>${esc(n.name)}</strong>
               <small>${esc(n.provider || (lang === 'zh' ? n.role_zh : n.role_en))}</small>
             </div>
-            <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${t(pKey)}</span>
+            <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${ds ? 'API' : t(pKey)}</span>
           </div>
           <div class="quota-ring-layout">
-            ${svgRing(n.remaining_pct, n.color, n.pressure)}
+            ${svgRing(n.remaining_pct, n.color, n.pressure, n)}
             <div class="quota-details">
-              ${codexQuota.rows(n) || `<div class="quota-stats">
+              ${ds ? `<div class="quota-stats ds-details">
+                <div>${t('dsBalance')}<b title="${esc(amount)}">${esc(amount)}</b></div>
+                <div>${t('dsBilling')}<b>${t('dsMetered')}</b></div>
+              </div>` : codexQuota.rows(n) || `<div class="quota-stats">
                 <div>${t(agy ? 'agyWindow' : 'burnRate')}<b>${agy ? esc(i18n.quotaWindow(n)) : burn}</b></div>
                 <div title="${esc(resetTitle)}">${t('quotaResetAt')}<b>${esc(codexQuota.countdown(n.resets_at) || '—')}</b></div>
               </div>`}
@@ -456,7 +478,7 @@
 
     // Compact 3-dot pill in the topbar
     $('menuBarSummary').innerHTML = nodes.map(n => {
-      const pct = typeof n.remaining_pct === 'number' ? `${Math.round(n.remaining_pct)}%` : '—';
+      const pct = n.source === 'deepseek_api' ? esc(shortBalance(n)) : typeof n.remaining_pct === 'number' ? `${Math.round(n.remaining_pct)}%` : '—';
       return `<span class="menubar-mini-dot"><i style="background:${esc(n.color)}"></i>${pct}</span>`;
     }).join('');
 
@@ -475,9 +497,9 @@
       const burn = typeof n.burn_rate_pct_per_h === 'number' ? `−${n.burn_rate_pct_per_h.toFixed(1)}%/h` : formatCountdown(n.resets_at);
       return `
         <div class="popover-ring-item">
-          ${svgRing(n.remaining_pct, n.color, n.pressure)}
+          ${svgRing(n.remaining_pct, n.color, n.pressure, n)}
           <strong>${esc(n.name)}</strong>
-          ${codexQuota.hasWindows(n) ? codexQuota.compact(n) : `
+          ${n.source === 'deepseek_api' ? '<small>DeepSeek · DSH</small>' : codexQuota.hasWindows(n) ? codexQuota.compact(n) : `
             <small>${esc(i18n.activityLabel(n) || burn)}</small>
             ${i18n.quotaPool(n) ? `<small>${esc(i18n.quotaPool(n))}</small>` : ''}
           `}
@@ -1125,7 +1147,19 @@
     }
   }
   $('codexToggle').onclick = () => updateCodexSync(true);
-  $('quotaGrid').addEventListener('click', event => {
+  $('quotaGrid').addEventListener('click', async event => {
+    if (event.target.closest('[data-ds-refresh]') && !balancePending) {
+      balancePending = true;
+      renderQuotas();
+      try {
+        await api('/api/deepseek-balance/refresh', {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-TriBody-Local': '1'},
+          body: '{}', redirect: 'error', mode: 'same-origin',
+        });
+      } catch { showToast(t('dsFailed')); }
+      finally { balancePending = false; await refresh(); }
+      return;
+    }
     const button = event.target.closest('[data-codex-action="refresh"]');
     if (button && !button.disabled) void updateCodexSync(false);
   });

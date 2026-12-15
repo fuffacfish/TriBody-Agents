@@ -410,6 +410,17 @@ a.nav-link:hover { color: var(--teal); border-color: var(--hairline-strong); }
   margin-bottom: 18px;
 }
 
+@media (min-width: 960px) {
+  .quota-grid .quota-card { height: 192px; }
+}
+.quota-details .ds-details {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  line-height: 1.2;
+}
+.ds-details b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ring-box .ds-value { font-size: 12px; }
+#execButtons { flex-wrap: wrap; }
 .quota-card {
   position: relative;
   display: flex;

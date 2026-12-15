@@ -78,6 +78,29 @@ class HubSwitchTests(unittest.TestCase):
         headers = {"X-TriBody-Local": "1", "Origin": f"http://{host}:{self.server.server_port}"}
         return self.request("/api/hub", payload={"provider": provider}, headers=headers, host=host)
 
+    @patch("tribody.deepseek.api_key_present", return_value=True)
+    @patch("tribody.deepseek.dsh_path", return_value="dsh")
+    @patch("tribody.deepseek.fetch_deepseek_balance")
+    def test_deepseek_local_only(self, fetch, launcher, configured):
+        headers = {"X-TriBody-Local": "1", "Origin": f"http://127.0.0.1:{self.server.server_port}"}
+        path = "/api/deepseek-balance/refresh"
+        self.assertEqual(self.request(path, payload={})[0], 403)
+        self.assertEqual(self.request("/api/executor", payload={"provider": "DeepSeek"}, headers=headers)[0], 200)
+        self.assertEqual(self.request("/api/state")[1]["executor_provider"], "DeepSeek")
+        fetch.assert_not_called()
+        fetch.return_value = dict(source="deepseek_api", status="ok", is_available=True,
+                                  total_balance="28.50", balance_display="¥28.50", currency="CNY", synced_at=utc_now())
+        self.assertEqual(self.request(path, payload={}, headers=headers), (200, fetch.return_value))
+        snap = self.request("/api/state")[1]
+        self.assertTrue(snap["deepseek_balance"]["can_configure"])
+        self.assertEqual(snap["config"]["roles"]["executor"]["provider"], "DeepSeek")
+        self.assertNotIn("shared_with", snap["quotas"]["hub"])
+        node = next(n for n in snap["orbit"]["nodes"] if n["id"] == "executor")
+        self.assertEqual((node["model"], node["balance_display"]), ("deepseek-chat", "¥28.50"))
+        self.app.demo_mode = True
+        self.assertEqual(self.request(path, payload={}, headers=headers)[0], 403)
+        fetch.assert_called_once()
+
     def test_health_reports_startup_and_stale_code(self):
         status, health = self.request("/api/health")
         self.assertEqual(status, 200)

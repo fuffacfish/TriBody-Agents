@@ -28,6 +28,8 @@
     return provider ? `${provider} · ${shared}` : shared;
   }
   function formatModel(raw) {
+    if (raw === 'deepseek-chat') return 'DeepSeek V3';
+    if (raw === 'deepseek-reasoner') return 'DeepSeek R1';
     const gpt = /^gpt-(\d+(?:\.\d+)?)-(sol|astra)$/i.exec(raw);
     if (gpt) return `${gpt[2].toLowerCase() === 'sol' ? 'Sol' : 'Astra'} ${gpt[1]}`;
     const gemini = /^gemini-(\d+(?:\.\d+)?)-neon(?:-(?:low|medium|high|xhigh))?$/i.exec(raw);
@@ -794,7 +796,8 @@
         }
         const lang = i18n.getLang();
         const provider = providerLabel(n, lang);
-        const pct = typeof n.remaining_pct === 'number' ? `${n.remaining_pct.toFixed(1)}%` : t('unknown');
+        const ds = n.source === 'deepseek_api';
+        const pct = ds ? esc(n.balance_display || t(n.key_configured ? 'dsPending' : 'dsKey')) : typeof n.remaining_pct === 'number' ? `${n.remaining_pct.toFixed(1)}%` : t('unknown');
         const burn = typeof n.burn_rate_pct_per_h === 'number' ? `${n.burn_rate_pct_per_h.toFixed(1)}%/h` : '—';
         const eta = typeof n.eta_minutes === 'number' ? (n.eta_minutes >= 60 ? `${(n.eta_minutes / 60).toFixed(1)}h` : `${n.eta_minutes}m`) : '—';
         const pKey = { normal: 'pressureNormal', warning: 'pressureWarning', critical: 'pressureCritical' }[n.pressure] || 'pressureUnknown';
@@ -808,14 +811,14 @@
         content.innerHTML = `
           <div class="orbit-card-heading">
             <h2>${esc(n.name)}${provider ? ` · ${esc(provider)}` : ''}</h2>
-            <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${t(pKey)}</span>
+            <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${ds ? 'API' : t(pKey)}</span>
             <small class="empty-note">${esc(lang === 'zh' ? n.role_zh : n.role_en)}</small>
           </div>
           <dl>
             <div><dt>${t('model')}</dt><dd>${esc(formatModel(n.model) || t('unknown'))}</dd></div>
-            <div><dt>${t('remaining')}</dt><dd>${pct}</dd></div>
-            ${activity || !windows ? `<div><dt>${t(activity ? 'agyActivity' : 'burnRate')}</dt><dd>${activity || burn}</dd></div>` : ''}
-            ${windows ? '' : `<div><dt>${t(activity ? 'agyWindow' : 'eta')}</dt><dd>${activity ? esc(i18n.quotaWindow(n)) : eta}</dd></div>`}
+            <div><dt>${t(ds ? 'dsBalance' : 'remaining')}</dt><dd>${pct}</dd></div>
+            ${ds ? `<div><dt>${t('dsBilling')}</dt><dd>${t('dsMetered')}</dd></div>` : activity || !windows ? `<div><dt>${t(activity ? 'agyActivity' : 'burnRate')}</dt><dd>${activity || burn}</dd></div>` : ''}
+            ${ds || windows ? '' : `<div><dt>${t(activity ? 'agyWindow' : 'eta')}</dt><dd>${activity ? esc(i18n.quotaWindow(n)) : eta}</dd></div>`}
             <div><dt>${t('satellites')}</dt><dd>${n.active_session_count ?? i18n.sessionCount(n)}</dd></div>
           </dl>
           ${windows}
