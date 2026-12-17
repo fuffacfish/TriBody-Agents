@@ -102,6 +102,7 @@ class AgyUsageTests(unittest.TestCase):
         self.assertFalse(kwargs["shell"])
         self.assertNotIn("GEMINI_API_KEY", kwargs["env"])
         self.assertNotIn("ANTIGRAVITY_CONVERSATION_ID", kwargs["env"])
+        self.assertEqual(kwargs["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
         self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
         self.assertGreater(kwargs["timeout"], 0)
         run.side_effect = [

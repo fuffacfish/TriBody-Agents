@@ -134,10 +134,12 @@ def configure():
                               str(HOME / 'AppData/Local/agy/bin'), os.environ.get('PATH', '')]))
 
 
-def launch_service(needs_switch):
+def launch_service(needs_switch, lan=False):
     DATA.mkdir(parents=True, exist_ok=True)
+    cmd = [str(PY), '-u', '-m', 'tribody', 'serve', '--port', '8765']
+    cmd.extend(['--lan'] if lan else ['--host', '127.0.0.1'])
     with open(DATA / 'desktop.log', 'ab') as log:
-        proc = sp.Popen([str(PY), '-u', '-m', 'tribody', 'serve', '--host', '127.0.0.1', '--port', '8765'],
+        proc = sp.Popen(cmd,
             stdin=sp.DEVNULL, stdout=log, stderr=log, creationflags=NO_CONSOLE, cwd=ROOT)
     for _ in range(50):
         if health(needs_switch): return proc
@@ -212,7 +214,7 @@ def send_tray(proc, line):
     except (OSError, ValueError): pass
 
 
-def run(tray_only=False):
+def run(tray_only=False, lan=False):
     configure()
     cfg = load_config(DATA)
     needs_switch = bool(cfg.get('hub_switch'))
@@ -225,7 +227,7 @@ def run(tray_only=False):
             except OSError: pass
     service = None
     if not health(needs_switch):
-        service = launch_service(needs_switch)
+        service = launch_service(needs_switch, lan)
     snapshot = state()
     # The live DSH card projects its running model over the saved executor.
     saved = snapshot.get('config') if snapshot else None
@@ -262,7 +264,7 @@ def run(tray_only=False):
                 elif command == 'RESTART':
                     if busy(state()): send_tray(tray, 'NOTICE 正在运行任务或状态未知，暂不重启。')
                     elif not stop_service(service): send_tray(tray, 'NOTICE 仅可重启本次桌面启动的服务。')
-                    else: service = launch_service(needs_switch)
+                    else: service = launch_service(needs_switch, lan)
         finally:
             close_windows(windows)
             send_tray(tray, 'QUIT')
@@ -273,6 +275,7 @@ def run(tray_only=False):
 
 def main():
     tray_only = '--tray-only' in sys.argv
+    lan = '--lan' in sys.argv
     if '--test' in sys.argv:
         configure()
         assert PY.exists() and shutil.which('codex') and shutil.which('agy')
@@ -287,7 +290,7 @@ def main():
             if notify_existing(tray_only): return
             time.sleep(.2)
         raise RuntimeError('三体工作台已有实例，但无法唤醒托盘')
-    try: run(tray_only)
+    try: run(tray_only, lan)
     finally:
         if handle: ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
 

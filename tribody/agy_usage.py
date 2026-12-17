@@ -116,7 +116,10 @@ def fetch_agy_usage(timeout: float = 20.0) -> dict[str, Any]:
         proc = subprocess.run(
             [str(binary), "usage", "--json"], shell=False, timeout=timeout,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={key: os.environ[key] for key in keys if key in os.environ},
+            env={
+                **{key: os.environ[key] for key in keys if key in os.environ},
+                "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+            },
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode:

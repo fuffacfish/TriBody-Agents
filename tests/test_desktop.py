@@ -78,6 +78,13 @@ class DesktopTests(unittest.TestCase):
         notify.assert_called_once_with(True)
         run.assert_not_called()
 
+    def test_launch_service_supports_lan_flag(self):
+        with patch.object(desktop, 'health', return_value=True), \
+             patch.object(desktop.sp, 'Popen', return_value=Mock(poll=Mock(return_value=None))) as popen:
+            desktop.launch_service(False, lan=True)
+        self.assertIn('--lan', popen.call_args.args[0])
+        self.assertNotIn('--host', popen.call_args.args[0])
+
 
 if __name__ == '__main__':
     unittest.main()

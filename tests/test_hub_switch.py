@@ -19,6 +19,15 @@ from tribody.server import HUB_SWITCH_VERSION, TriBodyApp, TriBodyHTTPServer, ma
 from tribody.store import utc_now
 
 
+CONTROL_WRITES = (
+    ("/api/hub", {"provider": "Gemini"}),
+    ("/api/executor", {"provider": "Auto"}),
+    ("/api/lane", {"lane": "task"}),
+)
+LAN_HOST = "192.168.1.20:8765"
+LAN_HEADERS = {"Host": LAN_HOST, "Origin": f"http://{LAN_HOST}", "X-TriBody-Local": "1"}
+
+
 class HubSwitchTests(unittest.TestCase):
     def setUp(self):
         activity_stub = patch(
@@ -118,7 +127,7 @@ class HubSwitchTests(unittest.TestCase):
         self.assertEqual(stale_health["code_mtime"], health["code_mtime"])
         self.assertIs(stale_health["stale_code"], True)
 
-    def test_executor_switch_local_only_and_existing_tasks(self):
+    def test_executor_switch_validation_and_existing_tasks(self):
         headers = {"X-TriBody-Local": "1", "Origin": f"http://127.0.0.1:{self.server.server_port}"}
         def switch(mode, h=headers):
             return self.request("/api/executor",payload={"provider":mode},headers=h)[0]
@@ -236,15 +245,108 @@ class HubSwitchTests(unittest.TestCase):
                 self.assertFalse(state["can_switch_hub"])
                 self.assertEqual(state["hub_switch_reason"], reason)
                 self.assertEqual(state["hub_local_url"], loopback_url)
-        with patch.object(self.handler, "_is_loopback", return_value=False):
-            self.assertEqual(self.request("/api/hub", payload={"provider": "Gemini"}, headers=marker),
-                             (403, {"error": "hub_local_only"}))
-            self.assertNotIn("hub_local_url", self.request("/api/state")[1])
         self.assertEqual(self.switch("Other"), (400, {"error": "hub_invalid_provider"}))
         self.app.configure(demo=True)
         self.assertEqual(self.request("/api/state?demo=0")[1]["hub_switch_reason"], "hub_demo_mode")
         self.assertEqual(self.switch("Gemini"), (403, {"error": "hub_demo_mode"}))
         self.assertEqual((self.home / "config.json").read_bytes(), config_before)
+
+    def test_remote_switches_persist_with_http_and_https_origins(self):
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            for scheme in ("http", "https"):
+                with self.subTest(scheme=scheme):
+                    headers = dict(LAN_HEADERS, Origin=f"{scheme}://{LAN_HOST}")
+                    _, state = self.request("/api/state", headers=headers)
+                    self.assertTrue(state["can_switch_hub"])
+                    self.assertTrue(state["can_switch_lane"])
+                    self.assertFalse(state["read_only_client"])
+                    self.assertIsNone(state["hub_switch_reason"])
+                    self.assertNotIn("hub_local_url", state)
+                    for path, payload in CONTROL_WRITES:
+                        self.assertEqual(self.request(path, headers=headers, payload=payload),
+                                         (200, {"ok": True, **payload}))
+                    config = json.loads((self.home / "config.json").read_text(encoding="utf-8"))
+                    self.assertEqual(config["roles"]["hub"]["provider"], "Gemini")
+                    self.assertEqual(config["executor_mode"], "Auto")
+                    self.assertEqual(config["lane"], "task")
+                    # Restore distinct values so each scheme independently proves persistence.
+                    self.app.switch_hub("Codex")
+                    self.app.switch_executor("Codex")
+                    self.app.switch_lane("auto")
+
+    def test_remote_origin_and_host_rejections(self):
+        probes = [
+            (dict(LAN_HEADERS, Origin="https://other.invalid"), "hub_invalid_origin"),
+            (dict(LAN_HEADERS, Origin="null"), "hub_invalid_origin"),
+            ({**LAN_HEADERS, "Sec-Fetch-Site": "cross-site"}, "hub_invalid_origin"),
+            ({"Host": LAN_HOST, "Sec-Fetch-Site": "cross-site"}, "hub_invalid_origin"),
+            ({"Host": LAN_HOST}, "hub_request_header"),
+        ]
+        probes += [(dict(LAN_HEADERS, Host=host), "hub_invalid_host") for host in (
+            "", "bad host", "bad_host", "https://cockpit", "cockpit/path", "user@cockpit",
+            "cockpit:", "cockpit:-1", "cockpit:0", "cockpit:65536", "cockpit:http",
+            "[bad::ip]:8765", "cockpit\\path", "cockpit#item", "cockpit?item",
+        )]
+        config_before = (self.home / "config.json").read_bytes()
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            for headers, reason in probes:
+                with self.subTest(headers=headers):
+                    for path, payload in CONTROL_WRITES:
+                        self.assertEqual(self.request(path, headers=headers, payload=payload),
+                                         (403, {"error": reason}))
+            self.assertTrue(self.request("/api/state", headers={"Host": LAN_HOST})[1]["can_switch_hub"])
+        self.assertEqual((self.home / "config.json").read_bytes(), config_before)
+
+    def test_remote_edge_origin_requires_full_same_scheme_referrer(self):
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            for name in ("cockpit", "node.example.ts.net", "[fd7a:115c:a1e0::1]"):
+                host = f"{name}:8765"
+                headers = {**LAN_HEADERS, "Host": host, "Origin": f"https://{name}",
+                           "Sec-Fetch-Site": "same-origin", "Referer": f"https://{host}/"}
+                with self.subTest(host=host):
+                    self.assertTrue(self.request("/api/state", headers=headers)[1]["can_switch_hub"])
+                    for override in ({"Referer": f"https://{name}/"}, {"Referer": f"http://{host}/"},
+                                     {"Referer": ""}, {"Sec-Fetch-Site": "same-site"}):
+                        state = self.request("/api/state", headers={**headers, **override})[1]
+                        self.assertEqual(state["hub_switch_reason"], "hub_invalid_origin")
+
+    @patch("tribody.deepseek.dsh_path", return_value="dsh")
+    def test_remote_collectors_and_read_only_supervision(self, launcher):
+        self.app.switch_executor("DeepSeek")
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            _, state = self.request("/api/state", headers=LAN_HEADERS)
+            self.assertFalse(state["can_configure_antigravity"])
+            self.assertFalse(state["deepseek_balance"]["can_configure"])
+            self.assertFalse(state["codex_quota"]["can_configure"])
+            for path in ("/api/antigravity", "/api/codex-quota", "/api/codex-quota/refresh",
+                         "/api/deepseek-balance/refresh"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(path, headers=LAN_HEADERS, payload={"enabled": False})[0], 403)
+            self.app.read_only_lan = True
+            _, state = self.request("/api/state", headers=LAN_HEADERS)
+            self.assertFalse(state["can_switch_hub"])
+            self.assertFalse(state["can_switch_lane"])
+            self.assertTrue(state["read_only_client"])
+            self.assertNotIn("hub_local_url", state)
+            self.assertEqual(state["hub_switch_reason"], "read_only_lan_supervision")
+            for path, payload in CONTROL_WRITES:
+                status, result = self.request(path, headers=LAN_HEADERS, payload=payload)
+                self.assertEqual((status, result["error"]), (403, "read_only_lan_supervision"))
+
+    def test_remote_switch_unavailable_in_demo_or_without_configuration(self):
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            self.app.demo_mode = True
+            for status, reason in ((403, "hub_demo_mode"), (409, "hub_not_configured")):
+                with self.subTest(reason=reason):
+                    _, state = self.request("/api/state?demo=0", headers=LAN_HEADERS)
+                    self.assertFalse(state["can_switch_hub"])
+                    self.assertFalse(state["can_switch_lane"])
+                    self.assertEqual(state["hub_switch_reason"], reason)
+                    for path, payload in CONTROL_WRITES:
+                        self.assertEqual(self.request(path, headers=LAN_HEADERS, payload=payload),
+                                         (status, {"error": reason}))
+                self.app.demo_mode = False
+                self.app.configure(patch={"hub_switch": None})
 
     def test_portless_edge_origin_needs_same_origin_and_exact_referrer(self):
         for host in ("127.0.0.1", "localhost"):

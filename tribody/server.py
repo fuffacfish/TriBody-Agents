@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import socket
 import threading
 import time
@@ -338,6 +339,23 @@ class TriBodyHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+_HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+_REMOTE_AUTHORITY = re.compile(
+    rf"(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[[0-9a-fA-F:.]+\])(?::[0-9]{{1,5}})?"
+)
+
+
+def _valid_remote_authority(host: str) -> bool:
+    if len(host) > 260 or not _REMOTE_AUTHORITY.fullmatch(host):
+        return False
+    try:
+        # urlsplit validates the bracketed IPv6 address and the port range.
+        authority = urllib.parse.urlsplit(f"//{host}")
+        return len(authority.hostname or "") <= 254 and authority.port != 0
+    except ValueError:
+        return False
+
+
 def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -367,12 +385,34 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 return None
             return "hub_invalid_origin"
 
-        def _same_origin_with_omitted_port(self, host: str, origin: str) -> bool:
-            # Some local Edge requests omit the port in Origin. The browser must
+        def _control_settings_error(self) -> str | None:
+            if self._is_loopback():
+                return self._local_settings_error(hub=True)
+            if app.read_only_lan:
+                return "read_only_lan_supervision"
+
+            hosts = self.headers.get_all("Host", [])
+            if len(hosts) != 1 or not _valid_remote_authority(hosts[0]):
+                return "hub_invalid_host"
+            host = hosts[0].lower()
+            if "cross-site" in (value.strip().lower() for value in self.headers.get_all("Sec-Fetch-Site", [])):
+                return "hub_invalid_origin"
+            origins = self.headers.get_all("Origin", [])
+            if not origins:
+                return None
+            if len(origins) == 1:
+                origin = origins[0]
+                for scheme in ("http", "https"):
+                    if origin == f"{scheme}://{host}" or self._same_origin_with_omitted_port(host, origin, scheme):
+                        return None
+            return "hub_invalid_origin"
+
+        def _same_origin_with_omitted_port(self, host: str, origin: str, scheme: str = "http") -> bool:
+            # Some Edge requests omit the port in Origin. The browser must
             # independently identify the request and its full referrer as same-origin.
-            expected = urllib.parse.urlsplit("http://" + host)
+            expected = urllib.parse.urlsplit(f"{scheme}://{host}")
             portless_host = expected.netloc.rsplit(":", 1)[0] if expected.port is not None else expected.netloc
-            if origin != "http://" + portless_host or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]:
+            if origin != f"{scheme}://{portless_host}" or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]:
                 return False
             referrers = self.headers.get_all("Referer", [])
             if len(referrers) != 1:
@@ -381,7 +421,7 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 referrer = urllib.parse.urlsplit(referrers[0])
             except ValueError:
                 return False
-            return referrer.scheme == "http" and referrer.netloc.lower() == host
+            return referrer.scheme == scheme and referrer.netloc.lower() == host
 
         def _local_settings(self) -> bool:
             return self._local_settings_error() is None
@@ -451,7 +491,7 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/state":
                 snap = app.snapshot(force_demo=force_demo, lang=lang_q)
-                reason = self._local_settings_error(hub=True) or _hub_unavailable(
+                reason = self._control_settings_error() or _hub_unavailable(
                     snap["config"], snap["is_demo"] or app.demo_mode
                 )
                 snap.update(can_switch_hub=reason is None, can_switch_lane=reason is None, hub_switch_reason=reason)
@@ -524,7 +564,7 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 if path in ("/api/hub", "/api/executor", "/api/lane"):
                     is_executor = path == "/api/executor"
                     is_lane = path == "/api/lane"
-                    reason = self._local_settings_error(hub=True)
+                    reason = self._control_settings_error()
                     if reason or self.headers.get("X-TriBody-Local") != "1":
                         self._send_json({"error": reason or "hub_request_header"}, HTTPStatus.FORBIDDEN)
                         return

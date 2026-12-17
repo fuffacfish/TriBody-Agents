@@ -38,11 +38,12 @@ class DeepSeekHubTests(unittest.TestCase):
         self.addCleanup(self.app.close)
         self.handler = make_handler(self.app)
 
-    def request(self, path, payload=None, origin="http://localhost:8765", client="127.0.0.1"):
+    def request(self, path, payload=None, origin="http://localhost:8765", client="127.0.0.1",
+                host="localhost:8765"):
         req = Mock()
         body = json.dumps(payload) if payload is not None else ""
         method = "POST" if body else "GET"
-        raw = (f"{method} {path} HTTP/1.0\r\nHost: localhost:8765\r\nOrigin: {origin}\r\n"
+        raw = (f"{method} {path} HTTP/1.0\r\nHost: {host}\r\nOrigin: {origin}\r\n"
                f"X-TriBody-Local: 1\r\nContent-Length: {len(body)}\r\n\r\n{body}")
         req.makefile.return_value = BytesIO(raw.encode())
         out = BytesIO()
@@ -56,14 +57,19 @@ class DeepSeekHubTests(unittest.TestCase):
         for bad in ("Auto", "deepseek", "DeepSeek ", "Claude", None, ["DeepSeek"]):
             self.assertEqual(self.request("/api/hub", {"provider": bad})[0], 400)
         self.assertEqual(self.request("/api/hub", hub, origin="https://other.invalid")[0], 403)
-        self.assertEqual(self.request("/api/hub", hub, client="192.0.2.1")[0], 403)
+        remote = {"client": "192.0.2.1", "host": "cockpit.example:8765",
+                  "origin": "https://cockpit.example:8765"}
+        self.app.read_only_lan = True
+        self.assertEqual(self.request("/api/hub", hub, **remote),
+                         (403, {"ok": False, "error": "read_only_lan_supervision"}))
+        self.app.read_only_lan = False
         self.app.demo_mode = True
         self.assertEqual(self.request("/api/hub", hub)[0], 403)
         self.app.demo_mode = False
         store = self.app.store
         store.create_task("before")
         before = store.tasks_path.read_bytes()
-        self.assertEqual(self.request("/api/hub", hub)[0], 200)
+        self.assertEqual(self.request("/api/hub", hub, **remote)[0], 200)
         self.assertEqual(store.tasks_path.read_bytes(), before)
         self.assertEqual(self.request("/api/config", {"roles": {"hub": {"provider": "Codex",
                                                                         "model": "override"}}})[0], 200)
