@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>TriBody Agents</strong> · Talk to Gemini 4 Neon in Antigravity. Delegate work to Sol or Astra 6.3 and reserve Claude Opus for key decisions. Track quotas, handoffs and progress in the web Cockpit and 3D Orbit.
+  <strong>TriBody Agents</strong> · A local Cockpit for AI collaboration. Choose your Hub, delegate to an Executor, and track tasks, quotas, and receipts in the browser and 3D Orbit.
 </p>
 
 > **Language note:** The Web App opens in Simplified Chinese. Click **EN** in the top bar (or open `/?lang=en`) to switch the entire Cockpit and 3D Orbit to English at any time.
@@ -22,31 +22,29 @@
 
 [Watch on YouTube](https://www.youtube.com/watch?v=JwBqrKzmcXE) · [Watch on Bilibili · 阿方EricFang](https://www.bilibili.com/video/BV1DCCqzSEJA/) · [Watch on Xiaohongshu](https://www.xiaohongshu.com/explore/6b195b4300000000130055fd)
 
-By AFang EricFang. Video language: Chinese.
+This project is derived from [AFangTeam/TriBody-Agents](https://github.com/AFangTeam/TriBody-Agents). Thanks to upstream author 阿方 EricFang, who created the Chinese-language demo above.
 
 ---
 
 ## One-Line Setup Prompts
 
-No manual config needed—just copy one sentence to your Agent; every guardrail and setup step lives inside the repo for the Agent to read automatically:
+Copy a prompt to your Agent.
 
-- **For Antigravity**:
+- **For Antigravity**
   ```text
-  Set up TriBody Agents on this machine from https://github.com/AFangTeam/TriBody-Agents.
+  Set up TriBody Agents on this machine from https://github.com/fuffacfish/TriBody-Agents.
   ```
-- **For Codex** (with how TriBody works):
+- **For Codex**
   ```text
-  Set up TriBody Agents from https://github.com/AFangTeam/TriBody-Agents (Hub splits & verifies, Codex does heavy lifting, Opus guards high-bar gates).
+  Set up TriBody Agents from https://github.com/fuffacfish/TriBody-Agents.
   ```
 
 <details>
-<summary>Three-step protocol for setup agents</summary>
+<summary>Setup steps for agents</summary>
 
-1. Read [AGENTS.md](AGENTS.md) and [the onboarding guide](docs/AGENT_START.md). Run `python3 -m tribody probe --json`. Sign-in hints cannot identify a plan.
-2. [Ask once](docs/WORKFLOW_INTERVIEW.md) for the Gemini and Codex tiers (Plus or Pro). Keep safety defaults. Select Astra automatically for Codex Pro. Offer Sol or Astra only for Plus.
-3. Run `python3 -m tribody configure` with the answers, generate workspace rules, run `python3 scripts/verify_setup.py` and launch the Cockpit. Sync is opt-in. Close with the three usage lines above and one line of verified URLs.
-
-Profiles guide agent dispatch. The default runner uses local Codex settings. Verify the actual model and tools separately.
+1. Read [AGENTS.md](AGENTS.md) and the [onboarding guide](docs/AGENT_START.md), then run `python -m tribody probe --json`.
+2. Confirm the user's plans and workflow, then run `python -m tribody configure`.
+3. Run `python scripts/verify_setup.py` and launch the Cockpit. Auto-sync is opt-in.
 
 </details>
 
@@ -54,24 +52,35 @@ Guides: [Onboarding Protocol](docs/AGENT_START.md) · [Plan question](docs/WORKF
 
 ---
 
-## How TriBody splits work
+## Hub, Executor, and Advisor
 
-| Role | Model | Responsibility |
-|---|---|---|
-| Hub | Gemini 4 Neon | Handles all user dialogue in Antigravity, sets scope and visual direction, verifies results |
-| Executor | GPT-6 Sol or GPT-6.3 Astra | Edits across files, debugs, processes data and tests. Returns ambiguous decisions to the Hub |
-| Advisor | Claude Opus | Reviews visual direction or tone, major plan forks and disputes after two revisions. Text briefs ≤3KB only. No routine coding or repository browsing |
+Switch the Hub manually in the Cockpit, then start new tasks in the corresponding app.
 
-**Codex Pro gets Astra 6.3 automatically. Only Plus users choose.**
+| Hub | Chat entry point |
+|---|---|
+| Gemini | Antigravity |
+| Codex | Codex Desktop |
+| DeepSeek | DeepSeek Harness Desktop, with a new chat in this repository and manual model selection |
 
-- **Sol 6.2** saves quota with one goal per ≤2KB brief and up to four rounds per thread.
-- **Astra 6.3** works from a contract with an optional linked spec. It checks renders for 3D, UI and charts within a time limit and reviews video with native frames and audio. Reuse a thread for up to six rounds.
+A Hub switch applies only to new tasks. Executor mode is configured independently. DeepSeek Desktop and the local API may use different accounts.
 
-### Daily use
+| Executor mode | simple | normal | complex | expert |
+|---|---|---|---|---|
+| Codex | GPT-6.2 Sol low | GPT-6.2 Sol medium | GPT-6.3 Astra medium | GPT-6.3 Astra high |
+| Gemini | Neon low | Neon medium | Neon high | Neon xhigh |
+| DeepSeek DSH (manual selection) | low | high | max | max |
 
-1. With the rules installed, give Gemini 4 Neon complex tasks in Antigravity for automatic, quota-aware TriBody routing.
-2. To invoke it explicitly, tell Neo “Use TriBody multi-agent collaboration.”
-3. Name the stage for Claude Opus review upfront or use `--priority critical`.
+**Auto** routes by quota between Codex and Gemini only. DeepSeek DSH defaults to `DeepSeek-V4.1-Flash`. TriBody polls `/user/balance`, records observed costs from balance changes, and totals the tokens DSH reports across steps.
+
+**Claude** is available whenever the user explicitly authorizes a consultation, with no call or quota percentage cap. TriBody records each consultation in the advisor ledger.
+
+### Unified Hub memory
+
+The append-only decision journal supports `tribody memory context`, `search`, `add`, and `retire`. The common dispatch flow automatically injects active pinned global and project cards into Executor briefs. Personal preferences stay with the Hub.
+
+### Work lanes and verification
+
+The `lane` setting is independent of Executor mode and complexity. `auto` selects a lane by scope, `quick` uses `tribody quick-check` to record L0 checks, `task` uses independent dispatch and targeted L1 verification, and `release` requires L2 release verification. Run `python -m tribody lane install-hook` to install the pre-push hook for automated L2 checks.
 
 ---
 
@@ -79,7 +88,7 @@ Guides: [Onboarding Protocol](docs/AGENT_START.md) · [Plan question](docs/WORKF
 
 Since v0.5.0, **enable auto-sync once**. You can skip the sample quota commands, dispatches and JSON inbox.
 
-1. [Download and extract the latest ZIP](https://github.com/AFangTeam/TriBody-Agents/releases/latest/download/TriBody-Agents.zip). Sign in to the Antigravity CLI on the same computer and check that `agy usage --json` reports quota.
+1. Clone the repository or download the source ZIP using the instructions below. Sign in to the Antigravity CLI on the same computer and check that `agy usage --json` reports quota. TriBody disables `agy` auto-update during polling.
 2. Start **Live Mode** with `scripts\start.cmd` on Windows or `bash scripts/start.sh` on macOS and Linux. The server requires Python 3.10+.
 3. In the [local Cockpit](http://127.0.0.1:8765/?lang=en), select **Enable auto-sync** above the rings. The first reading takes a few seconds. TriBody remembers your choice across restarts.
 
@@ -106,26 +115,11 @@ No macOS Accessibility permissions, no Screen Recording prompts, and no native i
 
 ---
 
-## Why TriBody Agents?
+## Cockpit and desktop launcher
 
-Running multiple AI models side by side usually creates two headaches: burning scarce top-tier model quota on routine chores, and losing track of which agent is actually working on what.
-
-**TriBody Agents** organizes your AI stack into three clear roles—**Hub**, **Executor**, and **Advisor**—inside one lightweight, zero-dependency **Web App (PWA)**:
-
-- **Full-Page Three-Body Cockpit (`/`)**: SVG circular quota rings with live burn rate, ETA & reset countdown, dynamic 3-track routing banner, pending human decisions, active task charge bars with timeline drawer, dispatch & receipt feed, scarce-advisor 5h gate ledger, token usage charts, and `Ctrl+K / ⌘K` command palette.
-- **Interactive 3D Orbital Visualizer (`/orbit`)**: three optical-volume planets orbiting smoothly, pulsing activity rings, luminous Bezier light-stream handoffs (`Dispatch` / `Receipt` / `Consult`), and **3D orbiting Session Satellites** around each planet.
-- **Zero-Permission Menu-Bar Dropdown (`M`) & Pop-Out Widget (`/widget`)**: get the exact compact menu-bar overview inside your browser or installed Web App without granting any macOS or Windows system permissions.
-- **Supervision-First iPad / LAN Mode (`--lan --read-only-lan`)**: open the Cockpit or `/orbit` on an iPad on the same Wi-Fi to supervise progress—deliberately **without** per-agent direct-chat steering clutter.
-- **Installable PWA**: use macOS Safari *Add to Dock*, Chrome/Edge *Install App*, or iPad Safari *Add to Home Screen* to run TriBody in its own standalone window.
-- **Configurable Real Executor Runner (`dispatch --exec`)**: Ships a configurable command template (default `codex exec`; dry-run by default, add `--run --wait --verify-cmd` to execute without `shell=True` or credential forwarding), driving `queued → running → done_unverified → verified`, automatic SHA-256 verification, and live orbit handoff arcs.
-- **Opt-In Metadata-Only Session Collector (`collect --once / --watch`)**: Off by default; when explicitly enabled, reads only file counts and `mtime` from `~/.codex/sessions` (**never reads transcripts, never exposes local paths, never fabricates quotas**) so live planets naturally orbit real active satellites.
-- **Advisor Consultation**: Critical routing can suggest a review. Get explicit user authorization before consulting Claude and record the consultation with `tribody gate`. Authorized consultations have no call or quota cap.
-
----
-
-## Manual Quickstart & Details
-
-Use the **one-line setup prompts** above to have your agent check your plans and configure TriBody for you—or launch manually below.
+- **Cockpit (`/`)** puts Hub switching in a compact control bar. Task cards show the stage and actual elapsed time. Recent runs have separate **Quota usage** and **Token usage** columns. Quota usage shows DeepSeek costs or subscription-window changes. Cells with missing data stay blank. Token charts group usage by company.
+- **3D Orbit (`/orbit`)** shows model activity, dispatches, receipts, and consultations. Zoom with `Ctrl+wheel`. Press `M` in the Cockpit for a compact overview or open `/widget` directly.
+- **Windows desktop launcher** starts with `pythonw desktop.pyw`. Use `pythonw desktop.pyw --lan` to enable LAN access when launching a new service. For read-only supervision, use `python -m tribody serve --lan --read-only-lan` or the startup scripts below. The server checks `Host` and `Origin` on permitted remote control endpoints.
 
 ---
 
@@ -136,7 +130,7 @@ The base server requires **Python 3.10+** only (pure Python standard library + z
 ### macOS / Linux
 
 ```bash
-git clone https://github.com/AFangTeam/TriBody-Agents.git
+git clone https://github.com/fuffacfish/TriBody-Agents.git
 cd TriBody-Agents
 bash scripts/setup.sh
 
@@ -152,7 +146,7 @@ bash scripts/start.sh --lan --read-only-lan
 After cloning or extracting the ZIP, you can **double-click** `scripts\setup.cmd` to initialize and `scripts\start-demo.cmd` to launch Demo Mode in your browser (`scripts\start.cmd` starts Live Mode and auto-opens the browser), or run from PowerShell:
 
 ```powershell
-git clone https://github.com/AFangTeam/TriBody-Agents.git
+git clone https://github.com/fuffacfish/TriBody-Agents.git
 cd TriBody-Agents
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 -Demo -Open
@@ -163,17 +157,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 -Lan -Re
 
 > **Windows Notes**: `setup.ps1` and `start.ps1` automatically skip Microsoft Store `WindowsApps` stub shims. In **Edge / Chrome**, click **Install App** in the address bar for a standalone window (non-Apple platforms automatically show `Ctrl+K` for the command palette).
 
-### Or Download the Latest Release ZIP
+### Download the source ZIP
 
-You can also grab `TriBody-Agents.zip` directly from [Latest Release](https://github.com/AFangTeam/TriBody-Agents/releases/latest) without git (on Windows, extract and double-click `scripts\setup.cmd` then `scripts\start.cmd`):
-
-```bash
-curl -fL -o TriBody-Agents.zip https://github.com/AFangTeam/TriBody-Agents/releases/latest/download/TriBody-Agents.zip
-unzip TriBody-Agents.zip
-cd TriBody-Agents
-bash scripts/setup.sh
-bash scripts/start.sh
-```
+On the [GitHub repository](https://github.com/fuffacfish/TriBody-Agents), select **Code → Download ZIP**. Extract it, open the source folder, and run the setup and start scripts for your platform.
 
 Open in your browser (append `?lang=en` for English immediately):
 - **Full AI Cockpit Web App:** <http://127.0.0.1:8765/?lang=en>
@@ -190,18 +176,9 @@ For other providers, use the [CLI, HTTP or inbox adapters](docs/TELEMETRY_API.md
 
 ---
 
-## Capability & Verification Boundary
+## Local verification
 
-| Area | Status | Notes |
-|---|---|---|
-| Local Python 3.10+ server, CLI, routing, gate ledger & inbox collector | Built & tested | Verified via `unittest`, `scripts/verify_setup.py`, and `scripts/verify_release_install.py` (Desktop VM workflow template in [docs/desktop-vm.yml](docs/desktop-vm.yml)). |
-| Full-page Cockpit, 3D Orbit + Session Satellites, Menu-Bar Dropdown & PWA | Built & browser-verified | Verified in headless Chrome (desktop + narrow viewport, zero console/page errors). |
-| iPad / LAN read-only supervision (`--lan --read-only-lan`) | Built & tested | Localhost writes allowed, non-loopback writes blocked (`HTTP 403`) when `--read-only-lan` is enabled. |
-| Privacy & personal-rule isolation | Audited | Automated check via `scripts/privacy_audit.py`; runtime `data/` is gitignored. |
-| Windows Cloud VM Deep E2E (Server 2022 / 2025) | Verified on 4-OS CI | [.github/workflows/desktop.yml](.github/workflows/desktop.yml) passes on `windows-2022` (Python 3.11) and `windows-2025` (Python 3.13): `setup.ps1`/`setup.cmd`, unit tests, all 4 deep E2E suites in [verify_windows_e2e.py](scripts/verify_windows_e2e.py) (real `start.cmd` service lifecycle & unlocked cleanup, Chinese-path CLI without `PYTHONUTF8`, `.cmd`/`.ps1` + async executors, 4-thread NTFS inbox stress), clean ZIP install, and Playwright **Chromium + Microsoft Edge** PWA/rendering suite (alongside `macos-latest` and `ubuntu-latest`). |
-| Antigravity auto-sync | Live CLI tested on macOS | Windows CI uses synthetic account and session fixtures. Native Windows desktop accounts still need verification. |
-| Physical Windows 10/11 & live `codex` CLI integration | Pending physical device verification | All automated flows and headless Edge are verified on Windows Server VMs; real-world `codex` CLI execution and interactive Windows Defender LAN prompts remain to be confirmed on a physical Windows PC. |
-| Per-agent direct-chat steering & native OS menu-bar binaries | Intentionally excluded | Kept strictly supervision-first and zero-permission across macOS, Windows, Linux, and iPadOS. |
+Run `python scripts/verify_setup.py` to check setup and core Cockpit behavior, and `python scripts/privacy_audit.py` to scan for privacy leaks. Demo Mode uses separate sample data.
 
 ---
 

@@ -11,9 +11,21 @@
 - 用量统计显示实测 Token、派单、快修、顾问咨询及近期执行额度变动。等待完成的执行自动记账，支持手动录入和按运行编号去重回填。
   Usage shows measured tokens, dispatches, quick fixes, consultations, and recent execution quota changes. Waiting for an executor run records reported tokens automatically, with manual entry and backfill deduplicated by run ID.
 
-- Add read-only `probe` and one-command `configure`. Codex Pro selects Astra 6.3 automatically. Plus users choose Sol 6.2 or Astra.
+- 新增手动 DeepSeek DSH 执行星，默认使用 `DeepSeek-V4.1-Flash`，通过 `/user/balance` 轮询余额，记录余额差值与多步 Token。Auto 只在 Codex 与 Gemini 间选择。
+  Add a manual DeepSeek DSH Executor defaulting to `DeepSeek-V4.1-Flash`, with `/user/balance` polling, observed balance costs, and multi-step token accounting. Auto routes between Codex and Gemini.
+- 新增 DeepSeek Harness 桌面主控。与 Gemini、Codex 的手动切换仅影响新任务。
+  Add DeepSeek Harness Desktop as a Hub option alongside Gemini and Codex. Manual switches apply to new tasks.
+- 统一主控记忆使用追加式决策日志，提供 `context`、`search`、`add` 与 `retire`。有效置顶的项目和全局卡片自动注入派单。
+  Add an append-only Hub memory journal with `context`, `search`, `add`, and `retire`. Dispatch injects active pinned project and global cards.
+- 任务卡显示阶段和实际耗时。近期执行将额度与 Token 消耗分列，Token 图表按公司汇总。
+  Show task stages and elapsed time, split quota and token use in recent runs, and group token charts by company.
+- 移除项目图标白边，改用透明圆角。
+  Remove the project icon's white border and use transparent rounded corners.
+- 桌面启动器支持 `--lan`，只读监工使用 `serve --lan --read-only-lan`，服务端加强远程控制请求的 `Host` 与 `Origin` 校验。TriBody 运行 `agy usage --json` 时禁用 CLI 自动更新。
+  Add desktop launcher `--lan` support and tighten server-side `Host` and `Origin` checks for remote controls. Read-only supervision uses `serve --lan --read-only-lan`. Disable CLI auto-update when TriBody runs `agy usage --json`.
+- 新增只读 `probe` 和一键 `configure`。Codex 派单按复杂度选档，simple/normal 使用 GPT-6.2 Sol low/medium，complex/expert 使用 GPT-6.3 Astra medium/high。
+  Add read-only `probe` and one-command `configure`. Codex dispatch uses GPT-6.2 Sol low/medium for simple/normal and GPT-6.3 Astra medium/high for complex/expert.
 - Expose the executor profile and bilingual guidance in routing results while retaining existing summaries. Add a [model upgrade checklist](docs/MODEL_UPGRADE_PLAYBOOK.md).
-- 引导缩为一次订阅提问。Gemini 4 Neon 负责对话和验收，Sol 负责省额碎单，Astra 支持按合约检查视觉与视听结果，Opus 只审关键决策。
 
 ## v0.5.0 — 2026-12-12
 
