@@ -28,9 +28,9 @@ LANE_POLICY = {
         "allow_privacy_findings": False,
     },
     "verification_tiers": {
-        "L0": ["Git quick-check", "Diff privacy scan", "Relevant smoke or regression check"],
-        "L1": ["Affected-module tests", "UI spot check when relevant", "Task status recorded"],
-        "L2": [
+        "C0": ["Git quick-check", "Diff privacy scan", "Relevant smoke or regression check"],
+        "C1": ["Affected-module tests", "UI spot check when relevant", "Task status recorded"],
+        "C2": [
             "python -m unittest discover -s tests",
             "python scripts/verify_setup.py",
             "python scripts/privacy_audit.py",
@@ -39,16 +39,16 @@ LANE_POLICY = {
         ],
     },
     "instruction_zh": (
-        "lane 与复杂度和执行器独立。auto 按规模选通道并先声明；quick 仅限主控小改，"
-        "须通过 L0 和 quick-check --record，失败须回滚或升为 task；"
-        "task 由独立执行星完成并通过 L1；release 先对齐计划，再用高复杂度执行并通过 L2。"
-        "推送或封版前须通过 L2。"
+        "lane 与复杂度和执行器独立。auto 按规模选通道并先声明。quick 仅限主控小改，"
+        "须通过快修检查并用 quick-check --record 登记，失败须回滚或升为 task。"
+        "task 由独立执行星完成并通过定向检查。release 先对齐计划，再用高复杂度执行并通过封版检查。"
+        "推送或封版前须通过封版检查。"
     ),
     "instruction_en": (
         "Lane is independent of complexity and executor mode. In auto, announce the chosen lane. "
-        "Quick permits small Hub edits after L0 and quick-check --record; revert or escalate a failed check. "
-        "Task uses an independent Executor and L1. Release requires an agreed plan, high complexity, "
-        "and L2. Complete L2 before pushing or releasing."
+        "Quick permits small Hub edits with quick-fix checks and quick-check --record. Revert or escalate a failed check. "
+        "Task uses an independent Executor and targeted checks. Release requires an agreed plan, high complexity, "
+        "and release checks. Complete release checks before pushing or releasing."
     ),
 }
 DEPENDENCY_FILES = {
@@ -56,7 +56,7 @@ DEPENDENCY_FILES = {
     "pnpm-lock.yaml", "setup.py", "setup.cfg", "cargo.toml", "go.mod",
 }
 PROTECTED_FILES = {"agents.md", "config.json", "tribody/config.py", "tribody/server.py"}
-PROTECTED_DIRS = (".agents/rules/", "data/", "scripts/")
+PROTECTED_DIRS = (".agents/", "data/", "scripts/")
 
 
 def find_git(git_bin: str | None = None) -> str | None:
@@ -142,7 +142,7 @@ def _quick_result(status: dict[str, str], diffs: list[tuple[str, str]]) -> dict:
         if name in DEPENDENCY_FILES or fnmatchcase(name, "requirements*.txt"):
             dependencies.add(path)
         if (name in {"agents.md", "config.json"} or lower in PROTECTED_FILES
-                or lower.startswith(PROTECTED_DIRS) or "auth" in lower or "privacy" in lower):
+                or ".agents" in lower.split("/") or lower.startswith(PROTECTED_DIRS) or "auth" in lower or "privacy" in lower):
             protected.add(path)
 
     limits = LANE_POLICY["quick_limits"]
@@ -153,8 +153,8 @@ def _quick_result(status: dict[str, str], diffs: list[tuple[str, str]]) -> dict:
             (new_files, "New files are forbidden in the quick lane."),
             (dependencies, "Dependency changes are forbidden in the quick lane."),
             (protected, "Protected paths are forbidden in the quick lane."),
-            (privacy, "L0 privacy scan found sensitive patterns in the Git changes."),
-            (binary, "Binary changes cannot be verified by the L0 diff check."),
+            (privacy, "Quick-fix privacy scan found sensitive patterns in the Git changes."),
+            (binary, "Binary changes cannot be verified by the quick-fix diff check."),
             (any("U" in code or code in {"AA", "DD"} for code in status.values()), "Resolve unmerged paths first."),
         ) if failed
     ]

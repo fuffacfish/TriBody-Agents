@@ -1,10 +1,10 @@
-# Scarce Advisor Gate Brief Template
+# Advisor consultation brief
 
-## High-Bar Pre-Check (Pass All 3 Before Calling Opus / Advisor)
-1. **High-leverage gate only?** Must be `visual_or_tone` (new UI/creative framing), `major_plan_fork` (high-rework architectural fork), `rework_arbitration` (stuck after 2 rework rounds), or an explicit user `--priority critical` request—**never** routine coding, normal debugging, or raw repo reading.
-2. **Self-contained `<= 3 KB` plain-text brief?** Contains `>= 2` concrete candidate options—never ask the Advisor to browse directories or read large source files.
-3. **Slot reserved?** Reserve first:
-   `python3 -m tribody gate --event-id <unique-id> --gate <visual_or_tone|major_plan_fork|rework_arbitration>` (add `--override` only when user requested critical-project review).
+## Before contacting the Advisor
+
+1. Obtain explicit user authorization for the consultation. Priority and ledger flags cannot grant permission.
+2. Choose a gate below for visual direction, an architectural fork or arbitration after two reworks. Keep routine coding, debugging and raw repository reading outside the consultation.
+3. Prepare a self-contained plain-text brief of up to 3 KB with at least two options. Follow the [Hub runbook](../docs/hub-runbook.md) to create the consultation event and register its ID with `python -m tribody gate --event-id <EV-ID> --gate <gate> --reason "<reason>"`. Authorized consultations have no call or quota cap.
 
 ---
 

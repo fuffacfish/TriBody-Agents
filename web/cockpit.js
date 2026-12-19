@@ -570,10 +570,19 @@
     `).join('');
   }
 
+  const isHistory = task => ['done', 'archived'].includes(task.status);
+
+  function archiveInfo(task) {
+    const record = task.archive;
+    if (task.status !== 'archived' || !record) return '';
+    return `<p class="task-description"><strong>${t('archiveReason')}</strong> · ${esc(record.reason)}</p>
+      <button type="button" data-inspect-task="${esc(record.successor)}">${t('successor')} ${esc(record.successor)}</button>`;
+  }
+
   function renderFilters() {
     const tasks = state?.tasks || [];
     const counts = {
-      all: tasks.length,
+      all: tasks.filter(task => !isHistory(task)).length,
       in_progress: tasks.filter(x => x.status === 'in_progress').length,
       review: tasks.filter(x => x.status === 'review').length,
       done: tasks.filter(x => x.status === 'done').length,
@@ -582,11 +591,18 @@
       ['all', `${t('filterAll')} ${counts.all}`],
       ['in_progress', `${t('filterRunning')} ${counts.in_progress}`],
       ['review', `${t('filterReview')} ${counts.review}`],
+      ['blocked', `${t('statusBlocked')} ${tasks.filter(x => x.status === 'blocked').length}`],
       ['done', `${t('filterDone')} ${counts.done}`],
+      ['archived', `${t('statusArchived')} ${tasks.filter(x => x.status === 'archived').length}`],
     ];
-    $('statusFilters').innerHTML = statusSpecs.map(([val, lbl]) =>
-      `<button type="button" data-status-chip="${val}" aria-pressed="${filterStatus === val}">${esc(lbl)}</button>`
-    ).join('');
+    const filters = $('statusFilters');
+    statusSpecs.forEach(([value, label], i) => {
+      const button = filters.children[i] || filters.appendChild(document.createElement('button'));
+      button.type = 'button';
+      button.dataset.statusChip = value;
+      button.setAttribute('aria-pressed', String(filterStatus === value));
+      button.textContent = label;
+    });
   }
 
   function elapsedSeconds(start, end) {
@@ -601,8 +617,9 @@
   }
 
   function taskBadge(task) {
+    if (stoppedReview(task)) return `<span class="badge" data-status="blocked">${t('statusBlocked')}</span>`;
     const running = task.status === 'in_progress';
-    const key = { in_progress: 'taskRunning', review: 'statusReview', done: 'statusDone', blocked: 'statusBlocked' }[task.status];
+    const key = { in_progress: 'taskRunning', review: 'statusReview', done: 'statusDone', blocked: 'statusBlocked', archived: 'statusArchived' }[task.status];
     const label = key ? t(key) : task.status;
     const prefix = t(running ? 'taskElapsed' : task.status === 'done' ? 'taskTotal' : 'taskDuration');
     const seconds = elapsedSeconds(task.created_at, running ? Date.now() : Date.parse(task.updated_at));
@@ -621,21 +638,64 @@
     });
   }, 1000);
 
+  let taskPage = 1;
+  const pageSize = 10;
+
+  function stoppedReview(task) {
+    return task.review_failure && !task.active_run_id && ['in_progress', 'blocked'].includes(task.status)
+      && ['failed', 'timeout', 'interrupted'].includes(task.run_result);
+  }
+
+  function taskDescription(task) {
+    if (stoppedReview(task)) return t('reviewStopped');
+    if (state?.task_details_hidden) {
+      return i18n.getLang() === 'zh' ? '摘要模式下已隐藏任务名称和说明' : 'Task title and description hidden in summary mode';
+    }
+    for (const source of [task.local_description, task.notes]) {
+      const first = String(source || '').trim().split(/(?<=[。！？])|(?<=[.!?])\s+|[\r\n]/, 1)[0];
+      if (!first || first === task.title?.trim()) continue;
+      if (/^(?:任务)?(?:已完成|已结单|已关闭|执行中|进行中|待验收|已阻塞|done|completed|closed|in progress)[。.!！]?$/i.test(first)) continue;
+      if (['noteDone','noteReview','noteBlocked','notePlan','noteIntake','noteRunning','noteUnknown'].some(key => first === t(key))) continue;
+      return first;
+    }
+    return i18n.getLang() === 'zh' ? '任务说明待补充' : 'Description pending';
+  }
+
   function renderTasks() {
     const roles = state?.config?.roles || {};
     const q = filterQuery.trim().toLowerCase();
     const ro = !!state?.read_only_client;
     const tasks = (state?.tasks || []).filter(task => {
-      if (filterStatus !== 'all' && task.status !== filterStatus) return false;
+      if (filterStatus === 'history' && !isHistory(task)) return false;
+      if (!['all', 'history'].includes(filterStatus) && task.status !== filterStatus) return false;
       if (['@hub', '@executor', '@advisor'].includes(q)) return q === `@${task.owner}`;
-      if (q && !`${task.title} ${task.project} ${task.notes} ${task.task_id}`.toLowerCase().includes(q)) return false;
+      if (q && ![task.title, task.project, task.notes, task.local_description, task.task_id,
+        task.archive?.reason, task.archive?.successor].join(' ').toLowerCase().includes(q)) return false;
       return true;
     });
-    $('taskCount').textContent = `${tasks.length}`;
-    if (!tasks.length) {
-      $('tasksList').innerHTML = `<p class="empty-note">${t('tasksEmpty')}</p>`;
-      return;
-    }
+    const home = !q && filterStatus === 'all';
+    const history = filterStatus === 'history';
+    const all = state?.tasks || [];
+    const done = all.filter(task => task.status === 'done');
+    const historical = all.filter(isHistory).length;
+    const current = all.length - historical;
+    const newest = (a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0);
+    const recent = home ? done.sort(newest).slice(0, 3) : [];
+    const results = home ? tasks.filter(task => !isHistory(task)) : tasks.sort(newest);
+    const pages = home ? 1 : Math.max(1, Math.ceil(results.length / pageSize));
+    taskPage = Math.max(1, Math.min(taskPage, pages));
+    const start = (taskPage - 1) * pageSize;
+    $('taskCount').textContent = String(results.length);
+    $('taskCurrent').textContent = `${t('taskCurrent')} ${current}`;
+    $('taskHistory').textContent = `${t('taskHistory')} ${historical}`;
+    $('taskCurrent').setAttribute('aria-pressed', String(home));
+    $('taskHistory').setAttribute('aria-pressed', String(history));
+    $('taskPager').hidden = pages <= 1;
+    $('taskPage').textContent = `${taskPage} / ${pages}`;
+    $('taskPrev').disabled = taskPage === 1;
+    $('taskNext').disabled = taskPage === pages;
+    $('recentDone').hidden = !recent.length;
+    $('recentDone').querySelector('summary').textContent = `${t('taskRecent')} ${recent.length}`;
 
     const stageLabel = s => ({
       intake: t('stageIntake'),
@@ -645,12 +705,23 @@
       done: t('stageDone'),
     }[s] || s || '');
 
-    $('tasksList').innerHTML = tasks.map(task => {
+    const list = $('tasksList');
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const scroll = list.scrollTop;
+    const row = focused?.closest('article');
+    const action = focused?.matches('.superLevel') ? '.superLevel' :
+      ['receipt', 'inspect-task', 'task-rework', 'next'].map(key => `[data-${key}]`)
+        .find(selector => focused?.matches(selector));
+    const expanded = new Set([...list.querySelectorAll('.task-flow[open]')].map(el=>el.closest('article').dataset.taskId));
+    const cards = items => items.map(task => {
       const rInfo = roles[task.owner] || {};
       const color = rInfo.color || '#22d3ee';
-      const canMutate = !ro && !state.is_demo && task.status !== 'done';
+      const handedOver = !ro && !state.is_demo && task.handover_confirmed === true;
+      const reviewed = Boolean(task.review_progress?.attempts);
+      const canMutate = !ro && !state.is_demo && !handedOver && !reviewed && !isHistory(task) && !stoppedReview(task);
+      const canClose = task.status === 'review' && task.receipt_verified === true && !task.active_run_id;
       return `
-        <article class="task-row" style="--task-color:${esc(color)}">
+        <article class="task-row" data-task-id="${esc(task.task_id)}" style="--task-color:${esc(color)}">
           <div class="task-top">
             <div class="task-title-wrap">
               <span class="task-dot"></span>
@@ -658,25 +729,44 @@
             </div>
             ${taskBadge(task)}
           </div>
+          <p class="task-notes task-description">${esc(taskDescription(task))}</p>
+          ${window.Supervision.workflow(task.workflow, expanded.has(task.task_id))}
+          ${archiveInfo(task)}
           <div class="task-meta">
             <span>${esc(task.task_id)}</span>
+            ${window.Supervision.badge(task.acceptance_plan)}
+            ${task.review_progress ? `<span>${esc(window.Supervision.reviewLabel(task.review_progress))}</span>` : ''}
             <span>${esc(rInfo.name || task.owner)}</span>
             <span>${esc(task.project)}</span>
-            <span>${esc(stageLabel(task.stage))}</span>
+            <span>${esc(stoppedReview(task) ? t('stageReview') : stageLabel(task.stage))}</span>
             <span>${formatAgo(task.updated_at)}</span>
             ${task.rework_count ? `<span>R${task.rework_count}</span>` : ''}
-            ${task.receipt_verified === true ? '<span>SHA-256 ✓</span>' : ''}
+            ${task.receipt_verified === true && !task.acceptance_plan ? '<span>SHA-256 ✓</span>' : ''}
           </div>
-          ${task.notes ? `<p class="task-notes">${esc(task.notes)}</p>` : ''}
+          ${reviewed && !handedOver && !isHistory(task) ? `<p class="task-notes">${t('reviewControl')}</p>` : ''}
+          ${handedOver ? `<p class="task-notes">${t('handedOver')}</p>` : ''}
+          ${canMutate && task.status === 'review' && !canClose ? `<p class="task-notes">${t('needsReceipt')}</p>` : ''}
           <div class="task-actions">
+            ${task.status === 'archived' ? '' : window.Supervision.receipt(task.task_id)}
             <button type="button" data-inspect-task="${esc(task.task_id)}">${t('inspectBtn')}</button>
             ${canMutate && task.status !== 'review' ? `<button type="button" data-task-status="${esc(task.task_id)}" data-next="review">${t('markReview')}</button>` : ''}
             ${canMutate ? `<button type="button" data-task-rework="${esc(task.task_id)}">${t('markRework')}</button>` : ''}
-            ${canMutate ? `<button type="button" data-task-status="${esc(task.task_id)}" data-next="done">${t('markDone')}</button>` : ''}
+            ${canMutate && canClose ? `<button type="button" data-task-status="${esc(task.task_id)}" data-next="done">${t('markDone')}</button>` : ''}
           </div>
         </article>
       `;
     }).join('');
+    const empty = home ? 'currentEmpty' : history && !q ? 'historyEmpty' : 'tasksEmpty';
+    $('taskRows').innerHTML = cards(home ? results : results.slice(start, start + pageSize))
+      || `<p class="empty-note">${t(empty)}</p>`;
+    $('recentRows').innerHTML = cards(recent);
+    if (row && action) {
+      const target = [...list.querySelectorAll('article')].find(el => el.dataset.taskId === row.dataset.taskId);
+      const selector = focused.dataset.inspectTask ? `[data-inspect-task="${CSS.escape(focused.dataset.inspectTask)}"]`
+        : focused.dataset.next ? `[data-next="${focused.dataset.next}"]` : action;
+      target?.querySelector(selector)?.focus({preventScroll: true});
+    }
+    list.scrollTop = scroll;
   }
 
   function openTaskDetail(taskId) {
@@ -688,6 +778,8 @@
     const evHtml = (task.events || []).length
       ? `<ul class="feed-list">${task.events.slice().reverse().map(ev => `<li><div class="feed-meta"><span>${esc((ev.at || '').slice(11, 19))}</span></div><p>${esc(ev.detail)}</p></li>`).join('')}</ul>`
       : '<p class="empty-note">—</p>';
+    const notes = String(task.notes || '').trim();
+    const extra = task.local_description || '';
     $('taskDetailBody').innerHTML = `
       <div class="task-meta" style="margin-bottom:10px">
         <span>${esc(roles[task.owner]?.name || task.owner)}</span>
@@ -695,7 +787,9 @@
         <span>${esc(task.track)}</span>
         ${taskBadge(task)}
       </div>
-      ${task.notes ? `<p style="font-size:13px;line-height:1.5;margin:0 0 12px">${esc(task.notes)}</p>` : ''}
+      <p class="task-description">${esc(extra || notes || taskDescription(task))}</p>
+      ${archiveInfo(task)}
+      ${extra && notes && extra !== notes ? `<p class="task-description">${esc(notes)}</p>` : ''}
       <h3 style="font-size:12px;color:var(--ink-3);margin:0 0 8px">${t('detailEvents')}</h3>
       ${evHtml}
     `;
@@ -829,6 +923,7 @@
     renderMenuBarPopover();
     renderDecisions();
     renderFilters();
+    window.Supervision.sync(state);
     renderTasks();
     renderFeeds();
     renderRoleCustomizer();
@@ -1074,7 +1169,8 @@
     try {
       const next = await api(`/api/state?lang=${encodeURIComponent(i18n.getLang())}`, {signal: request.signal});
       if (stateRequest !== request) return;
-      state = next;
+      state = {...next, tasks: (next.tasks || []).map(task =>
+        stoppedReview(task) ? {...task, status: 'blocked'} : task)};
       hubOnline = true;
       receivedState = true;
       renderAll();
@@ -1228,21 +1324,29 @@
     loadTokens();
   };
 
+  function showTasks(status, query, page = 1) {
+    filterStatus = status;
+    filterQuery = query;
+    if ($('taskSearch').value !== query) $('taskSearch').value = query;
+    taskPage = page;
+    $('tasksList').scrollTop = 0;
+    renderFilters();
+    renderTasks();
+  }
+
+  $('taskCurrent').onclick = () => showTasks('all', '');
+  $('taskHistory').onclick = () => showTasks('history', '');
+  $('taskPrev').onclick = () => showTasks(filterStatus, filterQuery, taskPage - 1);
+  $('taskNext').onclick = () => showTasks(filterStatus, filterQuery, taskPage + 1);
   $('statusFilters').onclick = e => {
     const b = e.target.closest('[data-status-chip]');
-    if (!b) return;
-    filterStatus = b.dataset.statusChip;
-    renderFilters();
-    renderTasks();
+    if (b) showTasks(b.dataset.statusChip, filterQuery);
   };
   window.addEventListener('tribody-filter-role', e => {
-    filterStatus = 'all';
-    filterQuery = $('taskSearch').value = e.detail ? `@${e.detail}` : '';
-    renderFilters();
-    renderTasks();
+    showTasks('all', e.detail ? `@${e.detail}` : '');
     $('taskSearch').focus();
   });
-  $('taskSearch').oninput = e => { filterQuery = e.target.value; renderTasks(); };
+  $('taskSearch').oninput = e => showTasks(filterStatus, e.target.value);
 
   document.addEventListener('click', async e => {
     const copyBtn = e.target.closest('[data-copy-text]');
@@ -1263,15 +1367,26 @@
       return;
     }
     const stBtn = e.target.closest('[data-task-status]');
-    if (stBtn && !state?.is_demo && !state?.read_only_client) {
-      await api('/api/tasks/update', { method: 'POST', body: JSON.stringify({ task_id: stBtn.dataset.taskStatus, status: stBtn.dataset.next }) });
-      await refresh();
-      return;
-    }
     const rwBtn = e.target.closest('[data-task-rework]');
-    if (rwBtn && !state?.is_demo && !state?.read_only_client) {
-      const tk = (state?.tasks || []).find(x => x.task_id === rwBtn.dataset.taskRework);
-      await api('/api/tasks/update', { method: 'POST', body: JSON.stringify({ task_id: rwBtn.dataset.taskRework, status: 'in_progress', rework_count: (tk?.rework_count || 0) + 1 }) });
+    if ((stBtn || rwBtn) && !state?.is_demo && !state?.read_only_client) {
+      const id = stBtn ? stBtn.dataset.taskStatus : rwBtn.dataset.taskRework;
+      const task = state.tasks.find(item => item.task_id === id);
+      if (task?.review_progress?.attempts) {
+        showToast(t('reviewControl'));
+        return;
+      }
+      if (!task || task.handover_confirmed) {
+        showToast(t(task ? 'handedOver' : 'taskUpdateFailed'));
+        return;
+      }
+      const change = stBtn ? { status: stBtn.dataset.next }
+        : { status: 'in_progress' };
+      try {
+        await api('/api/tasks/update', { method: 'POST',
+          body: JSON.stringify({ task_id: id, expected_version: task.version, ...change }) });
+      } catch (error) {
+        showToast(t(error.message === 'handover_requires_client_and_version' ? 'handedOver' : 'taskUpdateFailed'));
+      }
       await refresh();
       return;
     }
@@ -1293,9 +1408,8 @@
 
   $('newTaskForm').onsubmit = async e => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    if (state?.is_demo) await api('/api/demo/toggle', { method: 'POST', body: JSON.stringify({ enabled: false }) });
-    await api('/api/tasks', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+    if (state?.is_demo || state?.read_only_client) return;
+    await api('/api/tasks', { method: 'POST', body: JSON.stringify(window.Supervision.fields()) });
     e.target.reset();
     $('newTaskDialog').close();
     await refresh();

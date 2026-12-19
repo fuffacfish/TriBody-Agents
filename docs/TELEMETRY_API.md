@@ -70,7 +70,7 @@ Supported event objects (single JSON object or JSON array):
 - `POST /api/quotas` — Update role quota (`role`, `remaining_pct`, `burn_rate_pct_per_h`, `window_label`, `resets_at`).
 - `POST /api/sessions` — Register/update a running **Session Satellite** orbiting a planet.
 - `POST /api/dispatches` — Light up a directed **Light-Stream Arc** between two planets (`dispatch`, `receipt`, `consult`).
-- `POST /api/tasks` / `POST /api/tasks/update` — Create or update tasks (`status`, `stage`, `progress`, `rework_count`, `receipt_verified`).
+- `POST /api/tasks` / `POST /api/tasks/update` — Create or update tasks. Send `expected_version` from the last task `version` on update to reject stale writes. CLI updates and dispatch accept `--expected-version`. After a confirmed task [handover](operations/handover.md), task updates and dispatch events via HTTP or inbox are rejected. Use the CLI with the controlling `--client` and current `--expected-version`. Only verification can set `receipt_verified`. Completion requires a checked receipt for the current task, workspace, run and snapshot.
 - `POST /api/decisions` / `POST /api/decisions/resolve` — Queue or resolve human-in-the-loop choices.
 - `POST /api/gates/reserve` — Record an Advisor gate (`event_id`, `gate`, `reason`). Duplicate event IDs return HTTP 409.
 - `POST /api/tokens` — Push daily token totals (`date`, `hub`, `executor`, `advisor`). Optional `companies` map or `company`/`provider`/`model` markers classify companies; role-only payloads are recorded as `unknown`.
@@ -86,9 +86,11 @@ python3 -m tribody status --lang zh
 python3 -m tribody status --priority critical --json
 python3 -m tribody status --hook
 
-# Dispatch a real Executor via configured template (dry-run by default; add --run --wait --verify-cmd to execute & verify)
-python3 -m tribody dispatch --exec codex "Implement CSV exporter"
-python3 -m tribody dispatch --exec codex --run --wait --workspace . --verify-cmd "python -m unittest discover -s tests" "Implement CSV exporter"
+# Substitute an existing task ID. Check selection.allowed, provider and estimates.
+python3 -m tribody dispatch --exec configured --task-id T-01 --complexity normal --workspace . "Implement CSV exporter"
+# Use the previewed provider below. Automatic checks leave the task in review.
+python3 -m tribody dispatch --exec configured --task-id T-01 --complexity normal --workspace . --client Gemini --expected-version 1 --prepare-plan --wait --verify-cmd "python -m unittest discover -s tests" "Implement CSV exporter"
+python3 -m tribody dispatch --exec configured --task-id T-01 --complexity normal --workspace . --client Gemini --expected-version 1 --expect-provider Codex --run --plan-id PLAN_ID --wait --verify-cmd "python -m unittest discover -s tests" "Implement CSV exporter"
 
 # Opt-in metadata-only local session collector (off by default; reads mtime/count only, zero transcript or path leaks)
 python3 -m tribody collect --once --enable
@@ -112,7 +114,26 @@ python3 -m tribody gate --event-id gate-001 --gate visual_or_tone --reason "Appr
 # Idempotently attribute historical execution tokens to model companies (never changes day totals; non-RUN manual rows stay unknown)
 python3 -m tribody tokens migrate-companies
 
-# Create & verify a deterministic SHA-256 work receipt
+# Create and verify a bound receipt for a successful run in review
 python3 -m tribody verify create --workspace . --task-id T-01 --out data/receipt-T01.json --command "python3 -m unittest discover -s tests"
 python3 -m tribody verify check data/receipt-T01.json
+# Only after PASS and independent Hub review
+python3 -m tribody task update T-01 --status done --stage done --progress 100
 ```
+
+## Snapshot scope
+
+New runs use v3. Only the system workspace prunes its top-level `projects/` tree. A subproject covers just its own tree, including nested directories named `projects`. The digest covers the scope, rules revision, relative paths and file contents, including uncommitted changes. The v2 exclusions for caches, private state and dot paths still apply, with `.agents` included. Links and reparse points in selected inputs are rejected.
+
+For system work, include `--snapshot-dependency projects/alpha --snapshot-dependency projects/beta` on the execution preview, plan preparation and run. Use one option per existing direct project directory. The plan binds the declarations and dependency hashes. Review, delivery and bound receipts inherit the frozen scope. Changes to that scope require a new execution. No extra access is granted. Only `verify deliver --dependency` selects supporting files for a delivery copy. A passing copy with a stale workspace cannot close a task.
+
+Static checks flag common literal source paths, imports and configuration references. Documentation and test samples do not trigger the warning. Check computed paths, generated code and environment-dependent imports manually before declaring dependencies. Missing or changed dependencies invalidate the previous snapshot. Existing v1 and v2 receipts keep their original algorithms. Runs started before scope metadata existed keep v2 through review and closure.
+
+For a standalone check that cannot complete a task, use a fresh output path.
+
+```bash
+python3 -m tribody verify create --standalone --workspace . --task-id local-check --snapshot-dependency projects/alpha --out data/local-check.json
+python3 -m tribody verify check data/local-check.json
+```
+
+In `status --json`, `lane_policy.verification_tiers` uses C0 for quick-fix checks, C1 for targeted checks and C2 for release checks. Lane settings remain `auto`, `quick`, `task` and `release`. Deliverable acceptance uses L0 Prototype, L1 Basic, L2 Detailed and L3 Full.

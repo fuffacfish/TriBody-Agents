@@ -10,10 +10,10 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-512.png">
-  <link rel="stylesheet" href="/styles.css?v=clean-v2">
-  <script src="/i18n.js?v=clean-v2" defer></script>
-  <script src="/codex-quota.js?v=clean-v2" defer></script>
-  <script src="/orbit.js?v=clean-v2" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=phase4c">
+  <script src="/i18n.js?v=phase4c" defer></script>
+  <script src="/codex-quota.js?v=phase4c" defer></script>
+  <script src="/orbit.js?v=phase4c" defer></script>
 </head>
 <body class="orbit-standalone">
   <header class="topbar">
@@ -52,7 +52,7 @@
       const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       const scene = window.TriBodyOrbit.mount(document.getElementById('orbitFull'), { standalone: true });
       const query = new URLSearchParams(location.search);
-      const forceDemo = query.get('demo');
+      let switchingDemo = false;
       let latest = null;
 
       const savedTheme = query.get('theme') || localStorage.getItem('tribody-theme');
@@ -71,7 +71,7 @@
         if (!latest) return;
         const isDemo = !!latest.is_demo;
         const btn = document.getElementById('demoBtn');
-        btn.disabled = !!latest.read_only_client;
+        btn.disabled = switchingDemo || !!latest.read_only_client;
         btn.setAttribute('aria-pressed', String(isDemo));
         btn.textContent = isDemo ? t('btnDemoOn') : t('btnDemoOff');
 
@@ -103,6 +103,7 @@
         const current = ++pollNumber;
         try {
           const params = new URLSearchParams({ lang: i18n.getLang() });
+          const forceDemo = query.get('demo');
           if (forceDemo) params.set('demo', forceDemo);
           const res = await fetch(`/api/state?${params.toString()}`, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
           if (!res.ok) throw new Error('Orbit state unavailable');
@@ -137,9 +138,29 @@
         document.documentElement.dataset.theme = next;
         localStorage.setItem('tribody-theme', next);
       };
-      document.getElementById('demoBtn').onclick = async () => {
-        await fetch('/api/demo/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: !latest?.is_demo }) });
-        poll();
+      document.getElementById('demoBtn').onclick = async function () {
+        if (!latest || latest.read_only_client || switchingDemo) return;
+        switchingDemo = true;
+        this.disabled = true;
+        try {
+          const res = await fetch('/api/demo/toggle', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: !latest.is_demo }), signal: AbortSignal.timeout(8000)
+          });
+          if (!res.ok) return;
+          if (query.has('demo')) {
+            const url = new URL(location.href);
+            url.searchParams.delete('demo');
+            history.replaceState(history.state, '', url.href);
+            query.delete('demo');
+          }
+          await poll();
+        } catch (error) {
+          console.warn('Orbit mode switch failed', error);
+        } finally {
+          switchingDemo = false;
+          this.disabled = !!latest.read_only_client;
+        }
       };
       renderSide();
       poll();

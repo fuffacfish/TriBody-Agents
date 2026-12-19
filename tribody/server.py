@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import socket
+import stat
 import threading
 import time
 import urllib.parse
@@ -14,11 +16,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from . import handover
 from .antigravity import AntigravityMonitor
 from .codex_quota import CodexQuotaMonitor, enabled as codex_quota_enabled
 from .codex_quota import uses_codex
 from .collectors import InboxCollector, collect_local_sessions_metadata
-from .config import _configure_console_utf8, load_config, repo_root, resolve_data_dir, update_config
+from .config import (HUB_PROVIDERS, _configure_console_utf8, hub_patch, load_config,
+                     repo_root, resolve_data_dir, update_config)
 from .deepseek import DeepSeekBalanceMonitor
 from .demo import build_demo_snapshot, build_demo_tokens
 from .executor import extract_tokens_used
@@ -64,7 +68,6 @@ def discover_lan_ips() -> list[str]:
 
 
 HUB_SWITCH_VERSION = 3
-HUB_PROVIDERS = ("Codex", "Gemini", "DeepSeek")
 
 
 def _latest_package_mtime() -> float:
@@ -165,11 +168,7 @@ class TriBodyApp:
             reason = _hub_unavailable(config, self.demo_mode)
             if reason:
                 raise HubUnavailable(reason)
-            if provider not in HUB_PROVIDERS:
-                raise ValueError("Unsupported Hub")
-            model = {"Codex": "Codex Desktop", "Gemini": config["hub_switch"]["gemini_model"],
-                     "DeepSeek": "DeepSeek Harness Desktop"}[provider]
-            self.configure(patch={"roles": {"hub": {"provider": provider, "model": model}}})
+            self.configure(patch=hub_patch(config, provider))
 
     def close(self) -> None:
         self.monitor.configure({}, demo=True)
@@ -196,7 +195,7 @@ class TriBodyApp:
                 "config": config,
                 "quotas": quotas,
                 "routing": routing,
-                "tasks": self.store.get_tasks(),
+                "tasks": [_public_task(task, card=True) for task in self.store.get_tasks()],
                 "decisions": self.store.get_decisions(),
                 "sessions": self.store.get_sessions() + auto_sessions,
                 "antigravity": agy,
@@ -356,6 +355,69 @@ def _valid_remote_authority(host: str) -> bool:
         return False
 
 
+def _public_task(task, *, card=False):
+    # The ledger contains absolute paths for local verification only.
+    public = {key: value for key, value in task.items()
+            if key not in ("workspace", "receipt_binding", "handover", "validation", "review_binding", "reviews",
+                           "review_failure", "review_retry_of", "retry_binding_hash", "snapshot", "snapshot_digest",
+                           "workflow", "workflow_history", "iterations", "active_iteration", "issue_counts",
+                           "counted_reworks", "current_issue", "last_delivery")}
+    if card:
+        from .cockpit import review_progress
+        from .workflow import view
+        from .startup import redact
+        if summary := view(task):
+            public["workflow"] = redact(summary)
+        public["handover_confirmed"] = handover.active(task) is not None
+        if task.get("review_failure"):
+            public["review_failure"] = True  # legacy stopped card, no diagnostics
+        active = task.get("validation", {}).get(task.get("run_id"), {})
+        if active.get("review_attempts") or (active and task.get("status") == "review"):
+            # The list uses ledger counts. Only the detail drawer rechecks files.
+            public["review_progress"] = review_progress(None, task, active)
+            if public["review_progress"] and public.get("acceptance_plan"):
+                from .acceptance import review_hint
+                public["acceptance_plan"] = dict(public["acceptance_plan"],
+                    review_hint=review_hint(public["review_progress"]))
+    return public
+
+
+def _attach_task_descriptions(data_dir: Path, tasks: list[dict]) -> None:
+    """Enrich only the local response copies. The optional file is untrusted."""
+    path = data_dir / "task-descriptions.json"
+    limit = 512 * 1024
+    try:
+        for parent in reversed(path.parents):
+            if parent.is_symlink() or getattr(parent, "is_junction", lambda: False)():
+                return
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as stream:
+            if not os.path.samestat(info, os.fstat(fd)):
+                return
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return
+        entries = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return
+    if not isinstance(entries, dict):
+        return
+    for task in tasks:
+        key, created = task.get("task_id"), task.get("created_at")
+        if not isinstance(key, str) or not key or not isinstance(created, str) or not created:
+            continue
+        entry = entries.get(key)
+        if not isinstance(entry, dict) or entry.get("created_at") != created:
+            continue
+        text = entry.get("description")
+        if isinstance(text, str) and 0 < len(text) <= 200 and text.isprintable() and text.strip():
+            task["local_description"] = text.strip()
+
+
 def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -477,6 +539,9 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
             lang_q = qs.get("lang", [None])[0]
             force_demo = True if demo_q == "1" else (False if demo_q == "0" else None)
 
+            if app.demo_mode:
+                force_demo = True
+
             if path == "/api/health":
                 self._send_json({
                     "ok": True,
@@ -498,15 +563,27 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 if self._is_loopback():
                     snap["hub_local_url"] = f"http://127.0.0.1:{self.server.server_address[1]}/"
                 snap["read_only_client"] = app.read_only_lan and not self._is_loopback()
-                snap["can_configure_antigravity"] = self._local_settings() and not (app.demo_mode or snap["is_demo"])
+                local_live = self._local_settings() and not (app.demo_mode or snap["is_demo"])
+                snap["can_configure_antigravity"] = local_live
+                local_tasks = self._local_settings_error(hub=True) is None
+                if local_tasks and not (app.demo_mode or snap["is_demo"]):
+                    _attach_task_descriptions(app.store.data_dir, snap["tasks"])
                 if "deepseek_balance" in snap:
                     snap["deepseek_balance"]["can_configure"] = self._local_settings() and not app.demo_mode
                 if "codex_quota" in snap:
                     snap["codex_quota"]["can_configure"] = self._local_settings()
+                if not local_tasks and not snap["is_demo"]:
+                    from .cockpit import remote_summary
+                    remote_summary(snap)
+                    snap["task_details_hidden"] = True
                 self._send_json(snap)
                 return
             if path == "/api/orbit":
-                self._send_json(app.snapshot(force_demo=force_demo, lang=lang_q)["orbit"])
+                snap = app.snapshot(force_demo=force_demo, lang=lang_q)
+                if not self._local_settings() and not snap["is_demo"]:
+                    from .cockpit import remote_summary
+                    remote_summary(snap)
+                self._send_json(snap["orbit"])
                 return
             if path == "/api/remote-info":
                 self._send_json(app.remote_info())
@@ -556,6 +633,21 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             body = self._read_json_body()
+            if path == "/api/cockpit":
+                if (self._local_settings_error(hub=True) or self.headers.get("X-TriBody-Local") != "1"
+                        or app.demo_mode or parsed.query or body.get("demo") is not False):
+                    self._send_json({"ok": False}, HTTPStatus.FORBIDDEN)
+                    return
+                from .cockpit import project_view
+                try:
+                    view = project_view(app.store, body)
+                    if app.demo_mode:
+                        raise ValueError()
+                except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+                    self._send_json({"ok": False}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(view)
+                return
             try:
                 if path == "/api/demo/toggle":
                     app.configure(demo=bool(body.get("enabled", not app.demo_mode)))
@@ -622,6 +714,13 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                     app.configure(patch={"collectors": {"codex_quota": {"enabled": body["enabled"]}}})
                     self._send_json({"ok": True, "enabled": body["enabled"]})
                     return
+                if getattr(app, "demo_mode", False) is True and path in (
+                    "/api/config", "/api/quotas", "/api/tasks", "/api/tasks/update",
+                    "/api/decisions", "/api/decisions/resolve", "/api/sessions",
+                    "/api/dispatches", "/api/gates/reserve", "/api/tokens",
+                ):
+                    self._send_json({"ok": False, "error": "hub_demo_mode"}, HTTPStatus.FORBIDDEN)
+                    return
                 if path == "/api/config":
                     if app.store.get_config().get("hub_switch"):
                         body.pop("hub_switch",None)
@@ -660,15 +759,19 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/tasks":
                     task = app.store.create_task(
                         title=str(body.get("title", "")),
+                        acceptance_level=body.get("acceptance_level", "auto"),
+                        budget_minutes=body.get("budget_minutes"),
+                        delivery_type=body.get("delivery_type"),
                         owner=str(body.get("owner", "hub")),
                         project=str(body.get("project", "default")),
                         notes=str(body.get("notes", "")),
                         track=str(body.get("track", "track2")),
                         status=str(body.get("status", "in_progress")),
+                        receipt_verified=body.get("receipt_verified"),
                         stage=body.get("stage"),
                         progress=body.get("progress"),
                     )
-                    self._send_json({"ok": True, "task": task}, HTTPStatus.CREATED)
+                    self._send_json({"ok": True, "task": _public_task(task)}, HTTPStatus.CREATED)
                     return
                 if path == "/api/tasks/update":
                     task = app.store.update_task(
@@ -679,9 +782,10 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                         progress=body.get("progress"),
                         notes=body.get("notes"),
                         rework_count=body.get("rework_count"),
+                        expected_version=body.get("expected_version", body.get("version")),
                         receipt_verified=body.get("receipt_verified"),
                     )
-                    self._send_json({"ok": True, "task": task})
+                    self._send_json({"ok": True, "task": _public_task(task)})
                     return
                 if path == "/api/decisions":
                     dec = app.store.create_decision(
@@ -786,11 +890,19 @@ def run_server(
         for ip in discover_lan_ips():
             print(f"  iPad / LAN   : http://{ip}:{port}/   (3D Orbit: http://{ip}:{port}/orbit)")
     print(f"  Workspace    : {resolved}")
+    backup_stop = None
     try:
         app.configure()
+        try:
+            from .backup import start_daily
+            backup_stop = start_daily(app, resolved)
+        except Exception:
+            print("TriBody backup: scheduler_unavailable")
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down TriBody Cockpit.")
     finally:
+        if backup_stop is not None:
+            backup_stop.set()
         app.close()
         server.server_close()

@@ -348,6 +348,39 @@ class HubSwitchTests(unittest.TestCase):
                 self.app.demo_mode = False
                 self.app.configure(patch={"hub_switch": None})
 
+    def test_edge_state_task_details(self):
+        task = self.app.store.create_task("Private title", notes="Private notes")
+        tid = task["task_id"]
+        _atomic_write_json(self.home / "task-descriptions.json", {
+            tid: dict(created_at=task["created_at"], description="Local detail")
+        })
+        origin = "http://127.0.0.1"
+        full = f"{origin}:{self.server.server_port}"
+        headers = {"Origin": origin, "Referer": full + "/", "Sec-Fetch-Site": "same-origin"}
+        for source in (origin, full):
+            state = self.request("/api/state", headers=dict(headers, Origin=source))[1]
+            self.assertEqual(state["can_configure_antigravity"], source == full)
+            self.assertFalse(state.get("task_details_hidden"))
+            card = state["tasks"][0]
+            self.assertEqual((card["title"], card["notes"], card["local_description"]),
+                             ("Private title", "Private notes", "Local detail"))
+
+        def check_summary(request_headers):
+            state = self.request("/api/state", headers=request_headers)[1]
+            self.assertTrue(state["task_details_hidden"])
+            card = state["tasks"][0]
+            self.assertEqual(card["title"], tid)
+            self.assertNotIn("notes", card)
+            self.assertNotIn("local_description", card)
+
+        for key in ("Referer", "Sec-Fetch-Site"):
+            check_summary({k: v for k, v in headers.items() if k != key})
+        for override in ({"Origin": origin + ":1"}, {"Referer": origin + "/"},
+                         {"Origin": "https://example.org"}, {"Host": LAN_HOST}):
+            check_summary({**headers, **override})
+        with patch.object(self.handler, "_is_loopback", return_value=False):
+            check_summary(headers)
+
     def test_portless_edge_origin_needs_same_origin_and_exact_referrer(self):
         for host in ("127.0.0.1", "localhost"):
             origin = f"http://{host}"

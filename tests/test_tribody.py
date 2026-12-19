@@ -34,7 +34,8 @@ from tribody.verify import create_receipt, verify_receipt
 class TriBodyCoreTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.data_dir = Path(self._tmp.name)
+        self.workspace = Path(self._tmp.name)
+        self.data_dir = self.workspace / "state"
         self.store = TriBodyStore(self.data_dir)
         self.config = load_config(self.data_dir)
 
@@ -263,10 +264,12 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.assertTrue(r_crit["dispatch_policy"]["advisor_requires_user_authorization"])
 
     @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
-    def test_executor_dry_run_real_fake_codex_and_missing_binary(self) -> None:
+    @patch("tribody.executor.pools")
+    def test_executor_dry_run_real_fake_codex_and_missing_binary(self, pools) -> None:
+        pools.return_value = {"Codex": {"remaining_pct": 80, "synced_at": utc_now()}}
         import os
         import stat
-        ws = self.data_dir / "ws"
+        ws = self.workspace / "ws"
         ws.mkdir()
         (ws / "test_demo.py").write_text(
             "import unittest\nclass T(unittest.TestCase):\n def test_ok(self): self.assertTrue(True)\n",
@@ -274,7 +277,8 @@ if (-not $failed) { throw "Empty stubs must fail" }
         )
 
         # Dry-run by default: does not execute
-        dry = dispatch_to_executor(self.store, "codex", "Say hi", workspace=ws, execute=False)
+        with patch("tribody.executor.shutil.which", return_value="codex"):
+            dry = dispatch_to_executor(self.store, "codex", "Say hi", workspace=ws, execute=False)
         self.assertTrue(dry["ok"])
         self.assertTrue(dry["dry_run"])
 
@@ -307,6 +311,8 @@ if (-not $failed) { throw "Empty stubs must fail" }
             self.assertTrue(res["ok"])
             self.assertEqual(res["states"], ["queued", "running", "done_unverified", "verified"])
             self.assertEqual(res["verification"]["verdict"], "PASS")
+            self.assertEqual(self.store.get_tasks()[0]["status"], "review")
+            self.assertIsNone(self.store.get_tasks()[0]["receipt_verified"])
             self.assertTrue((self.data_dir / res["log_file"]).exists())
             self.assertEqual(self.store.get_tokens()["totals"]["executor"], 133202)
             counted = self.store.add_tokens(dt.date.today().isoformat(), "executor", 133202, event_key=res["run_id"])
@@ -464,7 +470,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
                 with patch('tribody.executor.shutil.which', side_effect=which), patch(
                     'tribody.executor.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok', stderr='')
                 ) as run:
-                    result = dispatch_to_executor(self.store, 'custom', '中文 prompt with spaces', self.data_dir, execute=True)
+                    result = dispatch_to_executor(self.store, 'custom', '中文 prompt with spaces', self.workspace, execute=True)
                 self.assertTrue(result['ok'])
                 argv = run.call_args.args[0]
                 expected = [host, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File'] if suffix == '.ps1' else []
@@ -473,6 +479,8 @@ if (-not $failed) { throw "Empty stubs must fail" }
 
     @patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"})
     def test_async_dispatch_closes_parent_log_and_windows_flags(self) -> None:
+        from tribody.config import save_config
+        save_config(self.data_dir, {"executors": {"codex": {"command": ["worker", "{prompt}"]}}})
         for platform in ('nt', 'posix'):
             captured = []
             def spawn(*args, **kwargs):
@@ -484,7 +492,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
             ), patch('tribody.executor.subprocess.CREATE_NO_WINDOW', 0x08000000, create=True), patch(
                 'tribody.executor.subprocess.Popen', side_effect=spawn
             ) as popen:
-                result = dispatch_to_executor(self.store, 'codex', 'async', self.data_dir, execute=True, wait=False)
+                result = dispatch_to_executor(self.store, 'codex', 'async', self.workspace, execute=True, wait=False)
             self.assertEqual(result['state'], 'running')
             self.assertTrue(captured[0].closed)
             self.assertEqual(popen.call_args.kwargs['creationflags'], 0x08000000 if platform == 'nt' else 0)
@@ -503,7 +511,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
             return child
         try:
             with patch('tribody.executor.subprocess.Popen', side_effect=spawn):
-                result = dispatch_to_executor(self.store, 'python', 'async smoke', self.data_dir, execute=True, wait=False)
+                result = dispatch_to_executor(self.store, 'python', 'async smoke', self.workspace, execute=True, wait=False)
             self.assertEqual(result['state'], 'running')
             self.assertEqual(children[0].wait(timeout=10), 0)
             self.assertIn('async completed', (self.data_dir / result['log_file']).read_text(encoding='utf-8'))
@@ -519,7 +527,7 @@ if (-not $failed) { throw "Empty stubs must fail" }
             with patch('tribody.__main__._configure_console_utf8'), patch('builtins.print'), patch(
                 'tribody.__main__.dispatch_to_executor', return_value={'ok': True}
             ) as dispatch:
-                self.assertEqual(main(['--data-dir', str(self.data_dir), 'dispatch', '--exec', 'codex', '--run', *flags, 'task']), 0)
+                self.assertEqual(main(['--data-dir', str(self.data_dir), 'dispatch', '--exec', 'codex', '--run', '--task-id', 'T-1', '--client', 'Codex', '--expected-version', '1', '--expect-provider', 'Codex', '--plan-id', 'mock', *flags, 'task']), 0)
             self.assertIs(dispatch.call_args.kwargs['wait'], expected)
 
     def test_console_utf8(self) -> None:
@@ -763,10 +771,20 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.assertEqual(runs[0]["at"], now.isoformat())
 
     def test_tokens_activity_syncs_task_status_and_backfills_logs(self) -> None:
-        done_task = self.store.create_task(title="Done task", owner="executor")
-        self.store.update_task(done_task["task_id"], status="done")
-        failed_task = self.store.create_task(title="Failed task", owner="executor")
-        self.store.update_task(failed_task["task_id"], status="done")
+        ws = self.data_dir / "work"
+        ws.mkdir()
+        def verified_task(title):
+            task = self.store.create_task(title=title, owner="executor", status="review")
+            path = self.data_dir / (task["task_id"] + ".json")
+            run_id = "RUN-" + task["task_id"]
+            self.store._start_run(task["task_id"], task["version"], run_id, ws)
+            self.store._finish_run(task["task_id"], run_id, "done_unverified")
+            create_receipt(ws, task["task_id"], [], output_path=path, store=self.store)
+            self.assertEqual(verify_receipt(path, store=self.store)["verdict"], "PASS")
+            return self.store.update_task(task["task_id"], status="done")
+
+        done_task = verified_task("Done task")
+        failed_task = verified_task("Failed task")
         review_task = self.store.create_task(title="Review task", owner="executor")
         now = utc_now()
         common = {"phase": "after", "provider": "Codex", "model": "gpt-6.2-sol",
@@ -795,6 +813,39 @@ if (-not $failed) { throw "Empty stubs must fail" }
         self.assertEqual(runs["RUN-DIRECT"]["tokens"], 1234)
         self.assertEqual(runs["RUN-DIRECT"]["cost_amount"], "0.11")
         self.assertEqual(runs["RUN-DIRECT"]["currency"], "CNY")
+
+    def test_local_task_descriptions(self) -> None:
+        app = Mock(store=self.store, demo_mode=False, read_only_lan=True)
+        handler = make_handler(app)
+        request = Mock(path="/api/state")
+        request._control_settings_error.return_value = "disabled"
+        request._is_loopback.return_value = False
+        path = self.data_dir / "task-descriptions.json"
+        created = utc_now()
+
+        def read(local=True, demo=False):
+            request._local_settings.return_value = local
+            request._local_settings_error.return_value = None if local else "hub_local_only"
+            app.snapshot.return_value = dict(config={}, orbit={}, is_demo=demo,
+                tasks=[dict(task_id="T-A", created_at=created, notes="original")])
+            handler.do_GET(request)
+            return request._send_json.call_args.args[0]["tasks"][0].get("local_description")
+
+        self.assertIsNone(read())
+        for raw in (b"{", b"\xff", b"[]", b" " * 524289):
+            path.write_bytes(raw)
+            self.assertIsNone(read())
+        for timestamp, value in [("old", "summary"), (created, "x" * 201),
+                                 (created, []), (created, "a\nb"), (created, "检查接口")]:
+            path.write_text(json.dumps({"T-A": dict(created_at=timestamp, description=value)}), encoding="utf-8")
+            self.assertEqual(read(), "检查接口" if value == "检查接口" else None)
+        self.assertIsNone(read(local=False))
+        self.assertIsNone(read(demo=True))
+        original = Path.lstat
+        for mode, links in [(0o120777, 1), (0o100644, 2)]:
+            info = SimpleNamespace(st_mode=mode, st_nlink=links)
+            with patch.object(Path, "lstat", lambda p: info if p == path else original(p)):
+                self.assertIsNone(read())
 
     def test_http_server_endpoints_and_pwa_assets(self) -> None:
         past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat()

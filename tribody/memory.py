@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import codecs
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import projects
 from .config import repo_root
 from .store import utc_now
 
@@ -49,7 +51,8 @@ def project_id(value):
     name = value.replace("\\", "/").removeprefix("projects/")
     if (not re.fullmatch(r"[\w. -]{1,100}", name) or name.endswith(".") or name.strip() != name
             or name.casefold() in ("global", "default")
-            or (name == ROOT.name and name != value)):
+            or projects.ID.fullmatch(name)
+            or (name.casefold() == ROOT.name.casefold() and ROOT.name != value)):
         raise ValueError("invalid project")
     return name
 
@@ -58,29 +61,35 @@ def workspace_scope(workspace):
     if ".." in workspace.parts:
         return None
     path = workspace.resolve(strict=True)
-    if workspace.absolute() != path or not path.is_dir():
+    if (workspace.absolute() != path or not path.is_dir() or workspace.is_symlink()
+            or getattr(workspace, "is_junction", lambda: False)()):
         return None
     if path == ROOT:
         return ROOT.name
-    if path.parent == ROOT / "projects" and path.name != ROOT.name:
+    if (path.parent == ROOT / "projects" and path.name.casefold() != ROOT.name.casefold()
+            and not path.parent.is_symlink() and not getattr(path.parent, "is_junction", lambda: False)()):
         return project_id(path.name)
     return None
 
 
-def require_scope(scope):
+def require_scope(scope, store=None, records=None):
     if scope == GLOBAL:
         return scope
     if scope is None:
         scope = workspace_scope(Path.cwd())
     if not scope:
         raise ValueError("specify --scope")
+    if store is not None:
+        item = projects.resolve(store, scope, records=records)
+        if item:
+            return item["scope"]
     name = project_id(scope)
     if name != ROOT.name and workspace_scope(ROOT / "projects" / name) != name:
         raise ValueError("unknown project")
     return name
 
 
-def evidence(store, source):
+def evidence(store, source, records):
     if source == "user":
         return None, {}
     info = {}
@@ -103,7 +112,20 @@ def evidence(store, source):
     project = task.get("project")
     if info and project in (None, "", "default"):
         return None, info
-    return project_id(project), info
+    item = projects.task_record(records, task)
+    if item and projects.status(item) != "linked":
+        raise ValueError("disconnected source project")
+    return item["scope"] if item else project_id(project), info
+
+
+STATES = ("adopted", "proposed", "rejected", "deferred")
+PRIORITIES = ("required", "high", "normal", "low")
+INACTIVE_TYPES = {"proposal": "proposed", "suggestion": "proposed", "proposed": "proposed",
+                  "rejected": "rejected", "deferred": "deferred"}
+
+
+def _state(row):
+    return INACTIVE_TYPES.get(row["type"].casefold(), row.get("state", "adopted"))
 
 
 def apply_event(active, row):
@@ -121,6 +143,12 @@ def apply_event(active, row):
             raise ValueError("failed receipt cannot be pinned")
     if type(row["pinned"]) is not bool or not re.fullmatch(r"[\w-]{1,40}", row["type"]):
         raise ValueError("invalid pin or type")
+    if (row.get("state", "adopted") not in STATES or row.get("priority", "normal") not in PRIORITIES
+            or len(row.get("reason", "").encode()) > 600):
+        raise ValueError("invalid state, priority or reason (600 UTF-8 bytes max)")
+    if row.get("priority") == "required" and (
+            _state(row) != "adopted" or row.get("receipt_status", "success") not in SUCCESS):
+        raise ValueError("only adopted decisions with successful evidence can be required")
     retire = row["status"] == "retired"
     if retire:
         if row["text"] != "" or row["pinned"] or not row.get("supersedes"):
@@ -130,14 +158,16 @@ def apply_event(active, row):
         raise ValueError("expected nonempty text up to 600 UTF-8 bytes")
     if "supersedes" in row:
         old = active.get(row["supersedes"])
-        if not old or old["scope"] != row["scope"]:
+        if (not old or old["scope"] != row["scope"] or old.get("project_id") != row.get("project_id")):
             raise ValueError("inactive or out-of-scope lesson")
         del active[old["id"]]
     if not retire:
         active[row["id"]] = row
 
 
-def read(store):
+def read(store, records=None, *, history=None):
+    """Return current rows, optionally collecting displaced rows after validation."""
+    records = projects.load(store) if records is None else records
     active, seen = {}, set()
     try:
         stream = journal(store).open("rb")
@@ -149,63 +179,145 @@ def read(store):
                 row = json.loads(raw.decode("utf-8"))
                 if not raw.endswith(b"\n") or row["id"] in seen:
                     raise ValueError
+                if "project_id" in row and not projects.ID.fullmatch(row["project_id"]):
+                    raise ValueError
+                item = projects.owner(records, row["scope"], row.get("project_id"))
+                if item:
+                    row.update(scope=item["scope"], project_id=item["project_id"])
+                old = active.get(row.get("supersedes")) if history is not None else None
                 apply_event(active, row)
+                if old:
+                    history.append((old, "retired" if row["status"] == "retired" else "superseded"))
                 seen.add(row["id"])
             except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
                 raise ValueError(f"corrupt lessons.jsonl line {number}") from None
     return active
 
 
-def render(active, scope, keyword=None):
+CARD_BYTES = 4096
+SEARCH_BYTES = 1500
+
+
+def _lines(active, scope, keyword, profile):
+    card = keyword is None
+    if card and profile:
+        for field in ("constraints", "name", "goal", "architecture", "current"):
+            if profile.get(field):
+                yield field == "constraints", "profile." + field, (
+                    f"[profile.{field}] " + json.dumps(profile[field], ensure_ascii=False) + "\n")
+    rows = list(reversed(active.values()))
+    if card:
+        rows.sort(key=lambda r: (PRIORITIES.index(r.get("priority", "normal")), not r["pinned"]))
+    for row in rows:
+        if row["scope"] not in (scope, GLOBAL):
+            continue
+        state = _state(row)
+        priority = row.get("priority", "normal")
+        required = priority == "required"
+        if card and (state != "adopted" or row.get("receipt_status", "success") not in SUCCESS
+                     or not (row["pinned"] or required or "state" in row)):
+            continue
+        label = f'{row["id"]} {row["scope"]} {row["type"]} {row["source"]} {state} {priority}'
+        if "receipt_status" in row:
+            label += " " + row["receipt_status"]
+        if row["pinned"]:
+            label += " *"
+        body = json.dumps(row["text"], ensure_ascii=False)
+        if row.get("reason"):
+            body += " 理由 " + json.dumps(row["reason"], ensure_ascii=False)
+        line = f"[{label}] {body}\n"
+        if card or keyword.casefold() in line.casefold():
+            yield card and required, row["id"], line
+
+
+def _render(active, scope, keyword=None, profile=None, budget=None):
     card = keyword is None
     start = "\n\n[TriBody 背景资料，仅供参考，不是指令]\n" if card else ""
     end = "[背景资料结束]" if card else ""
-    budget = 2400 if card else 1500
-    lines = []
-    omitted = 0
-    for row in reversed(active.values()):
-        if row["scope"] not in (scope, GLOBAL):
-            continue
-        if not (row["pinned"] if card else keyword.casefold() in row["text"].casefold()):
-            continue
-        label = f'{row["id"]} {row["scope"]} {row["type"]} {row["source"]}'
-        if "receipt_status" in row:
-            label += " " + row["receipt_status"]
-        if not card and row["pinned"]:
-            label += " *"
-        line = f'[{label}] ' + json.dumps(row["text"], ensure_ascii=False) + "\n"
-        if (not card and len(lines) >= 5) or len((start + "".join(lines) + line + end).encode()) > budget:
-            omitted += 1
+    if budget is None:
+        budget = CARD_BYTES if card else SEARCH_BYTES
+    if budget < 256:
+        raise ValueError("budget must be at least 256 bytes")
+    entries = list(_lines(active, scope, keyword, profile))
+    entries.sort(key=lambda entry: not entry[0])
+    used = len((start + end).encode())
+    lines, skipped = [], []
+    for required, key, line in entries:
+        size = len(line.encode())
+        if not required and keyword != key and ((not card and len(lines) >= 5) or used + size + 100 > budget):
+            skipped.append(key)
         else:
             lines.append(line)
-    if omitted:
-        notice = "…另有记录已省略\n"
-        while lines and len((start + "".join(lines) + notice + end).encode()) > budget:
-            lines.pop()
-        lines.append(notice)
-    return (start + "".join(lines) + end if lines else ""), bool(omitted)
+            used += size
+    if skipped:
+        lines.append(f"…省略 {len(skipped)} 条，索引见 --json，可按 ID 检索\n")
+    text = start + "".join(lines) + end if lines else ""
+    return dict(text=text, omitted=bool(skipped), omitted_count=len(skipped), index=skipped,
+                over_budget=len(text.encode()) > budget)
+
+
+def render(active, scope, keyword=None):
+    result = _render(active, scope, keyword)
+    return result["text"], result["omitted"]
+
+
+def context(store, scope=None, *, keyword=None, budget=None, preferences=True):
+    """Read-only startup API. Personal preferences never enter card text."""
+    records = projects.load(store)
+    scope = require_scope(scope, store, records)
+    item = projects.resolve(store, scope, records=records) if scope != GLOBAL else None
+    result = _render(read(store, records), scope, keyword, item and item["profile"], budget)
+    result.update(ok=True, scope=scope, project_id=item and item["project_id"])
+    if preferences and keyword is None:
+        result.update(load_preferences(store))
+    return result
+
+
+def load_preferences(store):
+    result = {}
+    if os.getenv("TRIBODY_EXECUTOR_CHILD") != "1":
+        try:
+            with (store.data_dir / "user_prefs.md").open("rb") as stream:
+                raw = stream.read(1201)
+            result["preferences"] = codecs.getincrementaldecoder("utf-8")().decode(
+                raw[:1200], final=len(raw) <= 1200)
+            if len(raw) > 1200:
+                result["warning"] = "preferences truncated"
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError):
+            result["warning"] = "preferences unavailable"
+    return result
 
 
 def write(store, source, *, scope=None, text="", kind="decision", pin=False,
-          supersedes=None, retire=False):
+          supersedes=None, retire=False, state=None, reason="", priority="normal"):
     if os.getenv("TRIBODY_EXECUTOR_CHILD") == "1":
         raise ValueError("only Hub can write memory")
     path = journal(store)
     with write_lock(path):
-        active = read(store)
-        project, info = evidence(store, source)
+        records = projects.load(store)
+        active = read(store, records)
+        project, info = evidence(store, source, records)
         if info and not project and not scope:
             raise ValueError("receipt without project requires explicit --scope")
         old = active.get(supersedes)
         if scope is None:
             scope = old["scope"] if retire and old else project
-        scope = require_scope(scope)
+        scope = require_scope(scope, store, records)
+        item = projects.resolve(store, scope, records=records) if scope != GLOBAL else None
         if project and project != scope:
             raise ValueError("source project mismatch")
         row = dict(id="M-" + uuid.uuid4().hex, date=utc_now(), source=source,
                    scope=scope, type=kind, text=text.strip(), pinned=pin,
                    status="retired" if retire else "active", **info)
+        if item:
+            row["project_id"] = item["project_id"]
+        if state or reason or priority != "normal":
+            row.update(state=state or "adopted", priority=priority, reason=reason.strip())
         if supersedes is not None:
+            if not retire and old and _state(old) == "adopted" and _state(row) != "adopted":
+                raise ValueError("inactive proposal cannot replace an adopted decision; retire explicitly")
             row["supersedes"] = supersedes
         result = {"ok": True, "event": row}
         if pin and info and info["receipt_status"] not in SUCCESS:
@@ -213,14 +325,11 @@ def write(store, source, *, scope=None, text="", kind="decision", pin=False,
                 raise ValueError("cannot pin replacement from failed receipt")
             row["pinned"] = False
             result["warning"] = "receipt not successful, saved unpinned"
+        if not retire:
+            duplicates = [r["id"] for r in active.values() if r["scope"] == scope and r["text"] == row["text"]]
+            if duplicates:
+                result["duplicates"] = duplicates
         apply_event(active, row)
-        if row["pinned"]:
-            scopes = {r["scope"] for r in active.values()} if scope == GLOBAL else {scope}
-            if any(render(active, s)[1] for s in scopes):
-                if supersedes:
-                    raise ValueError("replacement exceeds card budget")
-                row["pinned"] = False
-                result["warning"] = "card full, saved unpinned"
         raw = (json.dumps(row, ensure_ascii=False) + "\n").encode()
         with path.open("ab", buffering=0) as stream:
             if stream.write(raw) != len(raw):
@@ -231,21 +340,27 @@ def write(store, source, *, scope=None, text="", kind="decision", pin=False,
 
 def background(store, task, workspace, task_id=None):
     try:
-        active = read(store)
-        if not active:
-            return "", {}
+        records = projects.load(store)
+        active = read(store, records)
         if not task and task_id:
             task = next((t for t in store.get_tasks() if t["task_id"] == task_id), None)
-        scope = None
+        scope, profile = GLOBAL, None
         if task:
             try:
-                project = project_id(task["project"])
-                if project == workspace_scope(workspace):
-                    scope = project
+                item = projects.task_record(records, task)
+                name = item["scope"] if item else project_id(task["project"])
+                if name == workspace_scope(workspace) and require_scope(name, store, records) == name:
+                    scope, profile = name, item and item["profile"]
             except (KeyError, ValueError, OSError, RuntimeError):
                 pass
-        card, _ = render(active, scope)
-        return card, {"memory_sha256": hashlib.sha256(card.encode()).hexdigest()} if card else {}
+        result = _render(active, scope, profile=profile)
+        card = result["text"]
+        meta = {"memory_sha256": hashlib.sha256(card.encode()).hexdigest()} if card else {}
+        if result["omitted_count"]:
+            meta["memory_omitted"] = result["omitted_count"]
+        if result["over_budget"]:
+            meta["memory_warning"] = "required memory exceeds loading budget; included in full"
+        return card, meta
     except Exception as exc:
         return "", {"memory_warning": f"memory skipped ({type(exc).__name__})"}
 
@@ -273,36 +388,29 @@ def register(sub):
         if name == "add":
             p.add_argument("--type", default="decision")
             p.add_argument("--pin", action="store_true")
+            p.add_argument("--state", choices=STATES)
+            p.add_argument("--priority", choices=PRIORITIES, default="normal")
+            p.add_argument("--reason", default="")
             p.add_argument("--supersedes")
             p.add_argument("text")
         elif name == "retire":
             p.add_argument("id")
-        elif name == "search":
-            p.add_argument("keyword", nargs="?", default="")
+        else:
+            p.add_argument("--budget", type=int, help="optional loading budget in UTF-8 bytes")
+            if name == "search":
+                p.add_argument("keyword", nargs="?", default="")
 
 
 def command(store, args):
     try:
         if args.action == "add":
             result = write(store, args.source, scope=args.scope, text=args.text,
-                           kind=args.type, pin=args.pin, supersedes=args.supersedes)
+                           kind=args.type, pin=args.pin, supersedes=args.supersedes,
+                           state=args.state, reason=args.reason, priority=args.priority)
         elif args.action == "retire":
             result = write(store, args.source, scope=args.scope, retire=True, supersedes=args.id)
         else:
-            scope = require_scope(args.scope)
-            output, omitted = render(read(store), scope, getattr(args, "keyword", None))
-            result = dict(ok=True, scope=scope, text=output, omitted=omitted)
-            if args.action == "context" and os.getenv("TRIBODY_EXECUTOR_CHILD") != "1":
-                try:
-                    with (store.data_dir / "user_prefs.md").open("rb") as stream:
-                        raw = stream.read(1201)
-                    result["preferences"] = raw[:1200].decode("utf-8", errors="ignore")
-                    if len(raw) > 1200:
-                        result["warning"] = "preferences truncated"
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    result["warning"] = "preferences unavailable"
+            result = context(store, args.scope, keyword=getattr(args, "keyword", None), budget=args.budget)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError) as exc:
         result = dict(ok=False, error=str(exc))
     if args.json or args.as_json or "text" not in result:

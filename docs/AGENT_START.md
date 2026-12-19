@@ -1,51 +1,21 @@
-# Set up TriBody in three steps
+# TriBody 首次安装
 
-Gemini 4 Neon (Neo) in Antigravity is always the user-facing Hub. It owns intent,
-boundaries, aesthetic choices and acceptance. Sol or Astra executes. Reserve Claude
-Opus for `visual_or_tone`, `major_plan_fork` and `rework_arbitration` after two
-failed revisions. Send at least two options in <=3KB of text. No routine code,
-debugging or raw repository reads.
+安装 Python 3.10+ 后，在 ZIP 解压或 Git 克隆所得的源码根目录（包含 `scripts`）运行以下命令。macOS 或 Linux 可用 `python3` 代替 `python`。只想体验界面可直接按[本机演示步骤](../README.zh-CN.md#快速安装与本机演示)操作。以下步骤用于配置自己的工作环境。
 
-## 1. Probe before writing
+1. 先运行 `python -m tribody probe --json` 只读检查环境。不要凭文件是否存在推断订阅档位，也不要索要凭据。
+2. 按[订阅提问](WORKFLOW_INTERVIEW.md)确认一次 Gemini 和 Codex 档位。已知信息不重复问。Codex Pro 自动使用 Astra 6.3，只有 Codex Plus 需要选择 Sol 或 Astra 6.3。
+3. 先运行 `python -m tribody configure --help` 核对参数，以实际 CLI 为准。根据回答只运行一条匹配的配置命令。Codex 档位未知时暂缓配置，Gemini 档位未知时省略 `--gemini-tier`。仅在用户明确同意时添加 `--enable-antigravity`。
 
-Run `python3 -m tribody probe --json`. Report missing tools briefly. A Codex
-sign-in hint only means a file exists. Gemini sign-in means usage was observed.
-Neither indicates a subscription. Never request credentials or invent quotas.
+   ```sh
+   python -m tribody configure --codex-tier pro --gemini-tier plus
+   python -m tribody configure --codex-tier plus --gemini-tier pro --executor-profile sol
+   python -m tribody configure --codex-tier plus --gemini-tier plus --executor-profile astra63
+   ```
 
-## 2. Ask once
+4. 运行 `python -m tribody status --json` 核对执行档位 `executor_profile` 和主控 `hub_provider`。订阅档位在本地数据目录的 `config.json` 中核对，字段为 `workflow_profile.subscriptions`。按[工作区规则模板](../templates/AGENTS_SNIPPET.template.md)生成规则，以当前 `AGENTS.md` 和实际配置为准。保留已有规则，不覆盖全局指令。
+5. 仅在 Git 克隆的仓库中运行 `python -m tribody lane install-hook` 安装预推送钩子。ZIP 解压目录没有 `.git`，也要跳过安装技能中列出的 Git 钩子安装步骤。两种方式都运行 `python scripts/verify_setup.py` 验证安装，再按系统启动监工台。
+   - Windows PowerShell 使用 `.\scripts\start.cmd`。
+   - macOS 或 Linux 使用 `bash scripts/start.sh`。
+6. 启动后实测 Cockpit 首页、`/orbit`、`/widget` 和 `/api/state`。默认地址为 `http://127.0.0.1:8765/`。演示数据与真实数据分开核对和报告。
 
-Use [the short question](WORKFLOW_INTERVIEW.md). Keep current approval rules.
-Codex Pro selects Astra 6.3 automatically. Only Plus needs the Sol/Astra choice.
-Wait for missing answers before writing. Skip questions already answered.
-
-## 3. Configure, verify and hand off
-
-Run **one** matching command, substituting the actual Gemini tier. Omit
-`--gemini-tier` if unknown. Add `--enable-antigravity` only on explicit opt-in.
-
-```sh
-python3 -m tribody configure --codex-tier pro --gemini-tier plus
-python3 -m tribody configure --codex-tier plus --gemini-tier pro --executor-profile sol
-python3 -m tribody configure --codex-tier plus --gemini-tier plus --executor-profile astra63
-```
-
-Check `python3 -m tribody status --json` for the chosen profile. Render
-[workspace rules](../templates/AGENTS_SNIPPET.template.md) with the saved models,
-thresholds and approval boundaries. Install within the authorized workspace,
-preserving existing rules. Never overwrite global instructions. Profile settings
-guide the agent. Verify model availability and tool support before dispatch,
-since the default command still uses the local Codex CLI settings.
-
-Run `python3 scripts/verify_setup.py` for an isolated smoke test. Start Live Mode
-with `bash scripts/start.sh` (Windows: `scripts\start.cmd`). Check the actual
-Cockpit, `/orbit`, `/widget` and `/api/state` at the configured host and port
-(default `http://127.0.0.1:8765/`). For opted-in sync, verify both Antigravity
-status fields and real sources using [telemetry checks](TELEMETRY_API.md#antigravity).
-Keep demo readings separate. Report any missing integration.
-
-Close in four short lines in the user's language:
-
-1. Give Gemini 4 Neon complex work in Antigravity for automatic, quota-aware TriBody routing.
-2. To request it explicitly, tell Neo “Use TriBody multi-agent collaboration.”
-3. Name the stage for Claude Opus upfront or use `--priority critical`.
-4. Give the selected profile, verification result and only the URLs checked.
+运行期从 [AGENTS.md](../AGENTS.md) 按[统一启动](operations/startup.md)读取[核心规则](core/CORE_RULES.md)。交接、记忆与验收见[文档索引](INDEX.md)和 [Hub 交接与运营手册](hub-runbook.md)。

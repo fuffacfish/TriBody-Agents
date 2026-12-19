@@ -16,9 +16,15 @@
 
 ---
 
-## Watch TriBody Agents in Action
+## Quick start with demo data
 
-[![Claude老被封？我搭了个三体AI系统 (Chinese audio)](assets/video/cover.jpg)](https://www.youtube.com/watch?v=JwBqrKzmcXE)
+1. Install **Python 3.10+**. To try TriBody, [download the source ZIP](https://github.com/fuffacfish/TriBody-Agents/archive/refs/heads/master.zip), extract it and open the folder containing `scripts`. For development, use `git clone https://github.com/fuffacfish/TriBody-Agents.git` and `cd TriBody-Agents` instead.
+2. **Windows** — double-click `scripts\setup.cmd` once, then `scripts\start-demo.cmd`. **macOS / Linux** — run `bash scripts/setup.sh` once, then `bash scripts/start.sh --demo`.
+3. Keep the terminal open and visit the [Cockpit](http://127.0.0.1:8765/?lang=en) or [3D Orbit](http://127.0.0.1:8765/orbit?lang=en). By default only this computer can connect. Press `Ctrl+C` in the terminal to stop the demo.
+
+The download contains no personal settings or accounts. Demo Mode uses sample data. To run AI tasks, install and sign in to your own clients and authorize their use. For Live Mode, start `scripts\start.cmd` on Windows or run `bash scripts/start.sh` on macOS / Linux.
+
+## Watch TriBody Agents in Action
 
 [Watch on YouTube](https://www.youtube.com/watch?v=JwBqrKzmcXE) · [Watch on Bilibili · 阿方EricFang](https://www.bilibili.com/video/BV1DCCqzSEJA/) · [Watch on Xiaohongshu](https://www.xiaohongshu.com/explore/6b195b4300000000130055fd)
 
@@ -42,13 +48,13 @@ Copy a prompt to your Agent.
 <details>
 <summary>Setup steps for agents</summary>
 
-1. Read [AGENTS.md](AGENTS.md) and the [onboarding guide](docs/AGENT_START.md), then run `python -m tribody probe --json`.
-2. Confirm the user's plans and workflow, then run `python -m tribody configure`.
+1. Read [AGENTS.md](AGENTS.md) and the [Setup guide (Chinese)](docs/AGENT_START.md), then run `python -m tribody probe --json`.
+2. Confirm the user's plans and workflow. Check `python -m tribody configure --help` and run only the matching command. For Codex Pro, use `python -m tribody configure --codex-tier pro`. For Plus, use `--codex-tier plus` and add either `--executor-profile sol` or `--executor-profile astra63` as chosen by the user.
 3. Run `python scripts/verify_setup.py` and launch the Cockpit. Auto-sync is opt-in.
 
 </details>
 
-Guides: [Onboarding Protocol](docs/AGENT_START.md) · [Plan question](docs/WORKFLOW_INTERVIEW.md) · [Five Principles](docs/ARCHITECTURE.md) · [tribody-setup Skill](.agents/skills/tribody-setup/SKILL.md)
+Guides: [Setup guide (Chinese)](docs/AGENT_START.md) · [Plan question](docs/WORKFLOW_INTERVIEW.md) · [Five Principles](docs/ARCHITECTURE.md) · [tribody-setup Skill](.agents/skills/tribody-setup/SKILL.md)
 
 ---
 
@@ -66,7 +72,7 @@ A Hub switch applies only to new tasks. Executor mode is configured independentl
 
 | Executor mode | simple | normal | complex | expert |
 |---|---|---|---|---|
-| Codex | GPT-6.2 Sol low | GPT-6.2 Sol medium | GPT-6.3 Astra medium | GPT-6.3 Astra high |
+| Codex | GPT-6.2 Sol medium | GPT-6.3 Astra low | GPT-6.3 Astra medium | GPT-6.3 Astra high |
 | Gemini | Neon low | Neon medium | Neon high | Neon xhigh |
 | DeepSeek DSH (manual selection) | low | high | max | max |
 
@@ -80,7 +86,11 @@ The append-only decision journal supports `tribody memory context`, `search`, `a
 
 ### Work lanes and verification
 
-The `lane` setting is independent of Executor mode and complexity. `auto` selects a lane by scope, `quick` uses `tribody quick-check` to record L0 checks, `task` uses independent dispatch and targeted L1 verification, and `release` requires L2 release verification. Run `python -m tribody lane install-hook` to install the pre-push hook for automated L2 checks.
+Independent reviews and retries use the original task ID. New routine tasks at every complexity level allow optional review. Use `--blind-review` to require one blind review. Legacy complex and expert runs retain that requirement. See [stage notes, sample pauses and correction limits](docs/operations/workflow.md). High-risk runs require exactly one blind review followed by one comparison in a new session. Use `dispatch --role reviewer --task-id <ID>` and `review-show <ID>`, respond to each finding, then verify and close the original task once. See the [review workflow](docs/operations/review.md).
+
+The `lane` setting is independent of Executor mode and complexity. `auto` selects a lane by scope, `quick` uses `tribody quick-check` to record quick-fix checks, `task` uses independent dispatch and targeted checks, and `release` requires release checks. In a Git clone, run `python -m tribody lane install-hook` to install the pre-push hook for automated release checks. Skip this step for ZIP downloads, which have no `.git` directory. Deliverable acceptance levels are L0 Prototype, L1 Basic, L2 Detailed and L3 Full.
+
+New system snapshots skip the top-level `projects/` tree. To include a project, repeat `--snapshot-dependency projects/alpha` with each required name on the execution preview, `--prepare-plan` and `--run`. Review and bound receipts inherit that scope. Subprojects cover their own files. Declarations grant no permissions. See [snapshot scope and compatibility](docs/TELEMETRY_API.md#snapshot-scope) for standalone receipts, exclusions and legacy runs.
 
 ---
 
@@ -100,18 +110,18 @@ This switch covers Antigravity. Standalone Claude Code, Codex quota and handoff 
 
 ## Live Preview
 
-Screenshots use demo data.
+With Demo Mode running, open these local views.
 
 ### Full-Page Three-Body Cockpit (SVG Quota Rings + 3D Orbit + Active Tasks)
-![TriBody Agents full-page dark view showing three SVG circular quota rings and the interactive 3D collaboration orbit](assets/screenshots/cockpit-dark.png)
+[Open the Cockpit](http://127.0.0.1:8765/?lang=en)
 
 ### Zero-Permission Web-App Menu-Bar Dropdown (`M`)
 No macOS Accessibility permissions, no Screen Recording prompts, and no native installer required. Click the compact 3-ring status pill in the top bar (or press `M`) to drop down a menu-bar-style HUD—or pop it out at `/widget`.
 
-![TriBody Web-App Menu-Bar Dropdown Popover showing three mini quota rings, pending decision choices, and running task charge bars](assets/screenshots/menubar-dropdown.png)
+[Open the mini HUD](http://127.0.0.1:8765/widget?lang=en)
 
 ### Fullscreen 3D Orbital HUD for Secondary Monitors & iPad (`/orbit`)
-![TriBody Fullscreen 3D Orbital HUD with live side quota rings](assets/screenshots/orbit-fullscreen.png)
+[Open 3D Orbit](http://127.0.0.1:8765/orbit?lang=en)
 
 ---
 
@@ -127,6 +137,8 @@ No macOS Accessibility permissions, no Screen Recording prompts, and no native i
 
 The base server requires **Python 3.10+** only (pure Python standard library + zero-build browser Canvas/SVG). Works on macOS, Linux, Windows, and iPad browsers.
 
+If you extracted the ZIP, open a terminal in the extracted source folder and skip the `git clone` and `cd` lines. Stop the demo with `Ctrl+C` before starting another mode. The final LAN command in each example is optional and allows other devices on your network to view the Cockpit.
+
 ### macOS / Linux
 
 ```bash
@@ -141,7 +153,7 @@ bash scripts/start.sh --demo
 bash scripts/start.sh --lan --read-only-lan
 ```
 
-### Windows (One-Click `.cmd` or PowerShell)
+### Windows (`.cmd` or PowerShell)
 
 After cloning or extracting the ZIP, you can **double-click** `scripts\setup.cmd` to initialize and `scripts\start-demo.cmd` to launch Demo Mode in your browser (`scripts\start.cmd` starts Live Mode and auto-opens the browser), or run from PowerShell:
 
@@ -155,7 +167,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 -Demo -O
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 -Lan -ReadOnlyLan -Open
 ```
 
-> **Windows Notes**: `setup.ps1` and `start.ps1` automatically skip Microsoft Store `WindowsApps` stub shims. In **Edge / Chrome**, click **Install App** in the address bar for a standalone window (non-Apple platforms automatically show `Ctrl+K` for the command palette).
+> **Windows Notes**: `setup.ps1` and `start.ps1` skip all `WindowsApps` paths. We recommend installing standalone Python 3.10+ from python.org and adding it to `PATH`. If you only have the Microsoft Store version, confirm that `python --version` reports 3.10 or later. From the extracted root folder, run `python -m tribody init`, then `python -m tribody serve --demo` (demo) or `python -m tribody serve` (live). In **Edge / Chrome**, click **Install App** in the address bar for a standalone window (non-Apple platforms automatically show `Ctrl+K` for the command palette).
 
 ### Download the source ZIP
 

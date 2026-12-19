@@ -97,10 +97,11 @@ class InboxCollector:
                         notes=ev.get("notes"),
                         rework_count=ev.get("rework_count"),
                         receipt_verified=ev.get("receipt_verified"),
+                        expected_version=ev.get("expected_version", ev.get("version")),
                     )
                     return True
                 except KeyError:
-                    pass
+                    return False
             self.store.create_task(
                 title=str(ev.get("title", "")),
                 owner=str(ev.get("owner", "executor")),
@@ -108,8 +109,9 @@ class InboxCollector:
                 notes=str(ev.get("notes", "")),
                 track=str(ev.get("track", "track2")),
                 status=str(ev.get("status", "in_progress")),
-                stage=str(ev.get("stage", "execute")),
-                progress=int(ev.get("progress", 25)),
+                receipt_verified=ev.get("receipt_verified"),
+                stage=ev.get("stage"),
+                progress=ev.get("progress"),
             )
             return True
         if kind == "decision":

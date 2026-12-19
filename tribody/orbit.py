@@ -40,9 +40,10 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
     config = snapshot.get("config", {})
     roles_cfg = config.get("roles", {})
     quotas = snapshot.get("quotas", {})
-    sessions = snapshot.get("sessions", [])
     tasks = snapshot.get("tasks", [])
-    dispatches = snapshot.get("dispatches", [])
+    archived = {t["task_id"] for t in tasks if t.get("status") == "archived"}
+    sessions = [s for s in snapshot.get("sessions", []) if s.get("task_id") not in archived]
+    dispatches = [d for d in snapshot.get("dispatches", []) if d.get("task_id") not in archived]
     is_demo = bool(snapshot.get("is_demo", False))
     preview = snapshot.get("routing", {}).get("executor_preview", {})
     run_models = {}

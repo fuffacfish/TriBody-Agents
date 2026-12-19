@@ -1,6 +1,6 @@
 # One setup question
 
-1. Run `python3 -m tribody probe --json` first. File presence cannot establish a tier.
+1. Run `python -m tribody probe --json` first. This is a read-only check. File presence cannot establish a tier. Do not ask for credentials. On macOS and Linux, `python3` can replace `python`.
 2. Ask once, omitting anything already known:
 
    > Which plans do you have for Gemini and Codex (Plus or Pro each)? Only for Codex Plus, pick Sol (6.2, saves quota) or Astra 6.3 (contract, visual and media checks).
@@ -9,9 +9,6 @@
    If Codex is unknown, suggest Astra with Sol as an option and leave settings unchanged.
    Keep approval boundaries for destructive changes, publication, external messages,
    credentials and billing. Only clarify exceptions if needed. Auto-sync is opt-in.
-3. Follow [configure and handoff](AGENT_START.md) with `python3 -m tribody configure`,
-   generate rules, run `python3 scripts/verify_setup.py`, launch the Cockpit and close in four lines.
+3. Follow the [Setup guide (Chinese)](AGENT_START.md). Check `python -m tribody configure --help`, run one matching configuration command, and confirm the executor profile and Hub with `python -m tribody status --json`. Check the saved subscription tiers under `workflow_profile.subscriptions` in the local data directory's `config.json`. Generate workspace rules. Run `python -m tribody lane install-hook` only in a Git clone with `.git`. Skip the hook for ZIP downloads. In both cases, run `python scripts/verify_setup.py`, then launch and check the Cockpit.
 
-Always talk through Gemini 4 Neon in Antigravity. It sets intent and verifies
-Sol or Astra work. Claude Opus only reviews `visual_or_tone`, `major_plan_fork`
-and `rework_arbitration` via <=3KB text briefs. Keep routine work and raw repositories out.
+After setup, use [startup](operations/startup.md) with the actual `--client`, adding `--task-id` for existing work. Check `read_only` and `controller` before acting. `hub_provider` is the default for new tasks. Codex uses the Codex desktop app, Gemini uses Antigravity, and DeepSeek uses the DeepSeek Harness desktop app. Consult Claude only with the user's explicit authorization. Keep routine coding and raw repository access outside the consultation.

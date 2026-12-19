@@ -11,11 +11,12 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-512.png">
-  <link rel="stylesheet" href="/styles.css?v=deepseek-v1">
-  <script src="/i18n.js?v=deepseek-v1" defer></script>
-  <script src="/codex-quota.js?v=deepseek-v1" defer></script>
-  <script src="/orbit.js?v=deepseek-v1" defer></script>
-  <script src="/cockpit.js?v=deepseek-v1" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=workflow1">
+  <script src="/i18n.js?v=phase4c" defer></script>
+  <script src="/codex-quota.js?v=phase4c" defer></script>
+  <script src="/orbit.js?v=phase4c" defer></script>
+  <script src="/supervision.js?v=workflow1" defer></script>
+  <script src="/cockpit.js?v=workflow1" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -129,6 +130,12 @@
         <button type="button" id="routingDetails" class="ghost" data-i18n="routingDetails" aria-controls="tab-setup">Rules ›</button>
       </div>
 
+      <nav id="superTools"></nav>
+      <dialog id="superDrawer">
+        <button type="button" id="superClose" autofocus>×</button>
+        <h2 id="superHeading"></h2>
+        <div id="superBody" aria-live="polite"></div>
+      </dialog>
       <section id="quotaGrid" class="quota-grid" aria-label="Quotas"></section>
 
       <div id="orbitMount"></div>
@@ -144,14 +151,31 @@
 
           <section class="panel">
             <div class="panel-head">
-              <h2 data-i18n="tasksHeading">Active &amp; Dispatched Tasks</h2>
+              <h2 data-i18n="tasksHeading">Tasks</h2>
               <span id="taskCount" class="empty-note"></span>
             </div>
             <div class="filter-row">
               <div id="statusFilters" class="chip-group"></div>
               <input id="taskSearch" class="search-input" type="search" data-i18n-ph="filterPlaceholder" placeholder="Filter tasks (/)…">
             </div>
-            <div id="tasksList"></div>
+            <div class="filter-row">
+              <div class="chip-group">
+                <button id="taskCurrent" type="button"></button>
+                <button id="taskHistory" type="button"></button>
+              </div>
+              <div id="taskPager">
+                <button id="taskPrev" type="button" data-i18n="taskPrev">Previous</button>
+                <span id="taskPage"></span>
+                <button id="taskNext" type="button" data-i18n="taskNext">Next</button>
+              </div>
+            </div>
+            <div id="tasksList">
+              <div id="taskRows"></div>
+              <details id="recentDone" open>
+                <summary></summary>
+                <div id="recentRows"></div>
+              </details>
+            </div>
           </section>
         </div>
 
@@ -276,6 +300,8 @@
       <label><span data-i18n="fieldNotes">Notes &amp; Verification Criteria</span>
         <textarea name="notes" rows="3" data-i18n-ph="fieldNotesPh"></textarea>
       </label>
+      <div id="superFields"></div>
+      <output id="superPreview" aria-live="polite"></output>
       <div class="dialog-actions">
         <button type="button" data-close-modal data-i18n="btnCancel">Cancel</button>
         <button type="submit" class="primary" data-i18n="btnSubmit">Create</button>

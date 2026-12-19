@@ -1,4 +1,4 @@
-"""Regression coverage for work lanes, the L0 guard, and the L2 hook."""
+"""Regression coverage for work lanes, quick-fix checks, and the release hook."""
 
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -180,7 +180,13 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(status["executor_mode"], "Codex")
         self.assertEqual(status["lane_stats"]["total"], 0)
         self.assertEqual(status["lane_policy"]["lanes"], ["auto", "quick", "task", "release"])
-        self.assertEqual(set(status["lane_policy"]["verification_tiers"]), {"L0", "L1", "L2"})
+        self.assertEqual(set(status["lane_policy"]["verification_tiers"]), {"C0", "C1", "C2"})
+        for key, names in (("instruction_zh", ("快修检查", "定向检查", "封版检查")),
+                           ("instruction_en", ("quick-fix checks", "targeted checks", "release checks"))):
+            instruction = status["lane_policy"][key]
+            self.assertNotRegex(instruction, r"[LC][012]")
+            for name in names:
+                self.assertIn(name, instruction)
         self.assertIn("quick-check", status["dispatch_policy"]["hub_instruction"])
 
     def test_pre_push_install_and_preserve_existing_hook(self):

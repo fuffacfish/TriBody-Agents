@@ -45,7 +45,7 @@ def write_effort_patch(runs_dir: Path, run_id: str, model: str, effort: str) -> 
     return path
 
 
-def _windows_launcher():
+def _windows_launcher(*, probe=None):
     import winreg as reg
     base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
     for hive in (reg.HKEY_CURRENT_USER, reg.HKEY_LOCAL_MACHINE):
@@ -58,6 +58,8 @@ def _windows_launcher():
                                 if reg.QueryValueEx(app, "DisplayName")[0] != "DeepSeek Harness":
                                     continue
                                 location = reg.QueryValueEx(app, "InstallLocation")[0]
+                                if location and probe:
+                                    probe.check(location)
                                 path = Path(location) / "resources/runtime/cli/bin/dsh.cmd"
                                 if location and path.is_file():
                                     return str(path)
@@ -67,12 +69,15 @@ def _windows_launcher():
                 continue
 
 
-def dsh_path(config=None) -> str | None:
+def dsh_path(config=None, *, probe=None) -> str | None:
     command = (config or {}).get("executors", {}).get("deepseek", {}).get("command")
     for path in (os.getenv("TRIBODY_DSH_BIN"), command[0] if command else None):
+        if path and probe:
+            probe.check(path)
         if path and Path(path).is_file():
             return str(Path(path).resolve())
-    return shutil.which("dsh") or shutil.which("dsh.cmd") or (_windows_launcher() if os.name == "nt" else None)
+    which = probe.which if probe else shutil.which
+    return which("dsh") or which("dsh.cmd") or (_windows_launcher(probe=probe) if os.name == "nt" else None)
 
 
 def read_api_key() -> str | None:

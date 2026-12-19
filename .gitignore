@@ -1,5 +1,7 @@
 # Local runtime data and personal workspace state
 data/
+/projects/
+/TriBody.lnk
 .tribody/
 *.env
 .env*

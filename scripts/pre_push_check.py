@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the automated L2 checks, or install them as a local Git pre-push hook."""
+"""Run the automated release checks, or install them as a local Git pre-push hook."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def install_hook(workspace: Path | str = ".") -> Path:
             stream.write(content)
     except FileExistsError:
         if not hook.is_file() or hook.read_bytes() != content:
-            raise ValueError("A different pre-push hook already exists. Keep it and integrate the L2 command manually.")
+            raise ValueError("A different pre-push hook already exists. Keep it and integrate the release check command manually.")
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return hook
 
@@ -48,7 +48,7 @@ def run_checks(workspace: Path) -> int:
     # repository in checks that initialize and operate on a temporary checkout.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     for check in CHECKS:
-        print(f"L2: python {' '.join(check)}", flush=True)
+        print(f"Release check: python {' '.join(check)}", flush=True)
         result = subprocess.run([sys.executable, *check], cwd=workspace, env=env)
         if result.returncode:
             return result.returncode
@@ -62,11 +62,11 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.install:
-            print(f"Installed L2 pre-push hook: {install_hook(args.workspace)}")
+            print(f"Installed pre-push hook for release checks: {install_hook(args.workspace)}")
             return 0
         return run_checks(args.workspace.resolve())
     except (OSError, ValueError) as exc:
-        print(f"L2 pre-push: {exc}", file=sys.stderr)
+        print(f"Pre-push release check: {exc}", file=sys.stderr)
         return 1
 
 

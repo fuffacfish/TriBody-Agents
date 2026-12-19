@@ -13,7 +13,9 @@
 
 TriBody 使用官方 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 stdio JSON-RPC。完成 `initialize` / `initialized` 后，仅调用 `account/rateLimits/read`。按 `windowDurationMins` 识别周期，优先读取 `rateLimitsByLimitId.codex`，旧版可使用明确属于 Codex 的 `rateLimits`。Antigravity 共享池及其他模型池分别由原有功能管理。
 
-启动时，采集器优先采用执行器配置中现有的 Codex 原生可执行文件绝对路径，否则从 PATH 查找。Windows 另外支持已安装的 `~/.codex/.sandbox-bin/codex.exe`。派单命令的参数、模型和沙箱设置保持由执行器原配置处理。更换 CLI 或路径后重启 TriBody，再点一次「立即刷新」。
+配置了 `codex.exe` 绝对路径时，检测、额度采集、预估和派单优先沿用该文件。Windows 商店更新导致原文件消失时，仅对系统 Program Files 下的 `WindowsApps/OpenAI.Codex_<版本>_<架构>__2p2nqsd0c76g0/app/resources/codex.exe` 查询当前用户已注册的同发布者、同架构包，按版本号从高到低选取可用文件。无需重启或改写配置，命令参数仍按原派单规则处理。
+
+若返回 `binary_not_found`，请检查服务运行账户的商店安装，或将 `executors.codex.command[0]` 指向可信的现有 CLI，再重新预估。失效的绝对路径不会转用 PATH。未指定原生绝对路径时，额度采集仍支持 PATH 和 Windows 下的 `~/.codex/.sandbox-bin/codex.exe`。
 
 Codex 和反重力各自缓存额度，空闲时每 3 分钟查询，执行期间每 1 分钟查询。正式派单前，使用中的额度池若超过 5 分钟未更新，会尝试刷新。失败后的一分钟内合并重复请求。手动刷新和窗口重置可提前查询。页面轮询和预估仅读本地缓存。
 

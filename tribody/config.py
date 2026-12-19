@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import json
 import os
 import random
@@ -17,6 +18,18 @@ from typing import Any
 _CONFIG_LOCK = threading.RLock()
 
 ROLE_IDS = ("hub", "executor", "advisor")
+HUB_PROVIDERS = ("Codex", "Gemini", "DeepSeek")
+
+
+def hub_patch(config, provider):
+    if provider not in HUB_PROVIDERS:
+        raise ValueError("Unsupported Hub")
+    options = config.get("hub_switch")
+    if not isinstance(options, dict) or not options.get("gemini_model"):
+        raise ValueError("hub_not_configured")
+    model = {"Codex": "Codex Desktop", "Gemini": options["gemini_model"],
+             "DeepSeek": "DeepSeek Harness Desktop"}[provider]
+    return {"roles": {"hub": {"provider": provider, "model": model}}}
 
 EXECUTOR_PROFILES = {
     "sol": {
@@ -25,8 +38,8 @@ EXECUTOR_PROFILES = {
         "default_effort": "high",
         "reuse_rounds_limit": 4,
         "rollout_mb_limit": 1.5,
-        "summary_en": "GPT-6.2 Sol with adaptive effort. GPT-6.3 Astra for expert tasks.",
-        "summary_zh": "GPT-6.2 Sol 按复杂度选择推理强度，攻坚使用 GPT-6.3 Astra。"
+        "summary_en": "GPT-6.2 Sol for simple tasks. GPT-6.3 Astra for normal, complex and expert tasks.",
+        "summary_zh": "简单任务用 GPT-6.2 Sol，常规、复杂与攻坚任务用 GPT-6.3 Astra。"
     },
     "astra63": {
         "model": "GPT-6.3 Astra",
@@ -139,14 +152,15 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def resolve_data_dir(explicit: str | Path | None = None) -> Path:
+def resolve_data_dir(explicit: str | Path | None = None, *, create=True) -> Path:
     if explicit:
         path = Path(explicit).expanduser().resolve()
     elif os.environ.get("TRIBODY_HOME"):
         path = Path(os.environ["TRIBODY_HOME"]).expanduser().resolve()
     else:
         path = (repo_root() / "data").resolve()
-    path.mkdir(parents=True, exist_ok=True)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 
@@ -160,7 +174,7 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return out
 
 
-def load_config(data_dir: Path, *, strict: bool = False) -> dict[str, Any]:
+def load_config(data_dir: Path, *, strict: bool = False, private=False) -> dict[str, Any]:
     with _CONFIG_LOCK:
         cfg_path = data_dir / "config.json"
         if not cfg_path.exists():
@@ -169,6 +183,8 @@ def load_config(data_dir: Path, *, strict: bool = False) -> dict[str, Any]:
             user_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
             if not isinstance(user_cfg, dict):
                 raise ValueError("Expected a JSON object")
+            if not private:
+                user_cfg.pop("_handover", None)
             return deep_merge(DEFAULT_CONFIG, user_cfg)
         except (OSError, ValueError):
             if strict:
@@ -205,25 +221,40 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
             tmp.unlink(missing_ok=True)
 
 
+@contextmanager
+def edit_config(data_dir, *, strict=True):
+    """Serialize every settings writer, including desktop switches and CLI CAS."""
+    from .quota_policy import writer
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / "config.json"
+    with _CONFIG_LOCK, writer(path, blocking=True):
+        config = load_config(data_dir, strict=strict, private=True)
+        state = config.pop("_handover", {})
+        yield config, state
+        config.pop("_handover", None)
+        if state:
+            state["version"] += 1
+        _atomic_write_json(path, dict(config, _handover=state) if state else config)
+
+
 def save_config(data_dir: Path, config: dict[str, Any]) -> Path:
-    with _CONFIG_LOCK:
-        merged = deep_merge(DEFAULT_CONFIG, config)
-        cfg_path = data_dir / "config.json"
-        _atomic_write_json(cfg_path, merged)
-        return cfg_path
+    with edit_config(data_dir, strict=False) as (current, _):
+        current.clear()
+        current.update(deep_merge(DEFAULT_CONFIG, config))
+    return data_dir / "config.json"
 
 
 def ensure_initialized(data_dir: Path) -> Path:
     with _CONFIG_LOCK:
         cfg_path = data_dir / "config.json"
         if not cfg_path.exists():
-            save_config(data_dir, DEFAULT_CONFIG)
+            with edit_config(data_dir):
+                pass
         return cfg_path
 
 
 def update_config(data_dir: Path, patch: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
     """Merge a partial settings form without resetting other local preferences."""
-    with _CONFIG_LOCK:
-        config = deep_merge(load_config(data_dir, strict=strict), patch)
-        save_config(data_dir, config)
-        return config
+    with edit_config(data_dir, strict=strict) as (config, _):
+        config.update(deep_merge(config, patch))
+    return config

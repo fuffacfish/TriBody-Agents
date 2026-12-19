@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from .agy_usage import fetch_agy_usage
+from .codex_path import codex_binary
 from .config import EXECUTOR_PROFILES
 
 _MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
@@ -30,7 +31,7 @@ def _configured_model(path: Path) -> str | None:
     return None
 
 
-def probe_environment() -> dict:
+def probe_environment(settings=None) -> dict:
     usage = fetch_agy_usage()
     codex = Path.home() / ".codex"
     config = codex / "config.toml"
@@ -41,7 +42,7 @@ def probe_environment() -> dict:
             "remaining_pct": usage["quotas"].get("gemini", {}).get("remaining_pct"),
         },
         "codex": {
-            "cli_found": bool(shutil.which("codex")) or _MAC_CODEX.is_file(),
+            "cli_found": bool(codex_binary(settings or {})) or _MAC_CODEX.is_file(),
             "signed_in_hint": (codex / "auth.json").is_file() or config.is_file(),
             "configured_model": _configured_model(config),
         },

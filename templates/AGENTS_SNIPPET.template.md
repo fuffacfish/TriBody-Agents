@@ -2,35 +2,29 @@
 
 > Generate **only after** the tier question and profile selection. Replace all `{{PLACEHOLDERS}}`.
 
-## Role Mapping
-- **Hub (`{{HUB_MODEL}}`)**: Gemini 4 Neon in Antigravity is the sole user contact. Lock intent, exclusions, aesthetic trade-offs and acceptance criteria before dispatch. Verify receipts.
-- **Executor (`{{EXECUTOR_MODEL}}`)**: Heavy lifting — multi-file coding, write-run-fix loops, scripts, data, and automated verification.
-- **Advisor (`{{ADVISOR_MODEL}}` · High Bar Only)**: Scarce senior consultant strictly for 3 high-leverage gates (`visual_or_tone`, `major_plan_fork`, `rework_arbitration`). **Never** assign routine coding, normal debugging, or raw source browsing to Advisor.
+## Roles and scope
 
-## What Goes Where (Multi-Agent Task Scope)
-- **Track 0 (Hub Direct)**: Quick Q&A, copy/framing, or tiny edits (`<= 1` file, `<= 30` lines, no debug loops).
-- **Track 1 (Local Compression)**: Compress large files/logs with a local script into `<= 2 KB` before any LLM reads them.
-- **Track 2 (Multi-Agent Handoff → `{{EXECUTOR_MODEL}}`)**: Multi-file features, write-run-fix debug loops, `>3` file reads, data processing, or batch automation using the 4-part single-axis brief.
+- The Hub ({{HUB_MODEL}}) confirms intent, exclusions, trade-offs and acceptance criteria. Run `python -m tribody startup --client <actual-client> --scope <project> --json` and check the controller, version, `hub_provider`, `executor_mode` and `lane`. Use Codex Desktop, Gemini in Antigravity or DeepSeek Harness Desktop as selected. Existing tasks retain their recorded roles. Legacy defaults are Gemini Hub and Codex Executor.
+- Read the project memory returned by startup. Repeat startup on project changes and include `--task-id <ID>` when resuming work. Use the actual project directory name or `global` if unknown. Keep preferences local to the Hub.
+- An Executor ({{EXECUTOR_MODEL}}) receiving `[TriBody Executor]` or `TRIBODY_EXECUTOR_CHILD=1` completes the brief directly and never delegates.
+- Answer ordinary questions directly. Declare the lane before work. Quick fixes must fit the limits in [AGENTS.md](../AGENTS.md), including two existing files and 30 added plus deleted lines total. Protect all of `.agents/`. Run quick-fix checks and record the result. Use an independent task for larger work or explicit dispatch. Agree on the release plan before release work.
+- Summarize large logs locally when useful. Keep exact errors and evidence that affect acceptance.
 
-## Dispatch by routing.executor_profile
+## Dispatch and quota
 
-Automatically route complex requests through TriBody, including explicit requests
-to Neo for multi-agent collaboration. Read `python3 -m tribody status --json`.
+Use a focused UTF-8 brief with goal, boundaries and checks. Preview with `dispatch --exec configured` and the recorded task ID, workspace and complexity. Include `--client`, `--expected-version`, `--prompt-file` and `--wait`. Check `preflight.executable`, `selection.allowed`, provider, estimates, model and effort. Keep all arguments and requirements unchanged. Add `--prepare-plan`, review the selection, then replace that flag with `--plan-id <id> --expect-provider <provider> --run` within five minutes. Preview again if selection changes. Never retry across providers.
 
-- **Sol (6.2 micro-brief)** — one axis per <=2KB brief, `high` effort. Start a fresh thread at 4 rounds or 1.5 MB of rollout, whichever comes first.
-- **Astra 6.3 (contract)** — <=2KB brief plus optional `spec.md`, `high` by default. Start fresh at 6 rounds or 3 MB. Return ambiguous decisions to Gemini 4 Neon.
-  For 3D, UI and charts, set a hard timeout before using `persistent`. Render, inspect with `view_image`, fix and recheck within the cap. Record evidence in `iteration_log.md`. For video use native frames and audio together, and listen to the native track for audio tasks. Report missing tools or timeouts.
+Choose simple, normal, complex or expert by difficulty. Use the previewed model and effort. Codex defaults to Sol 6.2 medium for simple tasks and Astra 6.3 low, medium and high for normal, complex and expert tasks respectively. Gemini Neon scales from low to xhigh. Auto considers only Codex and Gemini. Select DeepSeek manually.
 
-## Dynamic Quota Guardrails & On-Demand Override
-- Check `python3 -m tribody status` before major dispatches.
-- Hub `< {{HUB_THIN_PCT}}%`: switch Hub to thin coordinator mode (intent, dispatch, receipt only).
-- Executor `< {{EXECUTOR_RECOVERY_PCT}}%`: pause heavy dispatches and handle small work directly on Hub.
-- Advisor `< {{ADVISOR_BREAKER_PCT}}%`: trip Advisor circuit breaker (0 automatic gate calls; `<= 3 KB` text briefs only).
-- **User Override (Don't Over-Save)**: If an important task hasn't invoked `{{ADVISOR_MODEL}}` and the user asks for it (or the project is listed in `routing.must_consult_projects`), run `python3 -m tribody status --priority critical` / `gate --override` and consult Advisor with a `<= 3 KB` brief.
+Below 30% prefer a healthier pool in Auto. Warn at 5–15%. Obtain explicit confirmation before using unknown quota or actual or projected quota below 5%. Count shared balances once and retain the effort the task needs.
 
-## Verification & Rework Limits
-- Never treat "command exited" as verified; run deterministic checks via `python3 -m tribody verify`.
-- Stop after **3 rework rounds** on the same task to do a root-cause retrospective with the user.
+## Verification and consultation
+
+Keep reviews and retries on the original task. New routine runs allow optional review at every difficulty. An explicit `--blind-review` or a legacy complex or expert run requires a blind review. L3 or explicitly high-risk runs require exactly one blind review followed by one comparison in a new session. Follow [the review workflow](../docs/operations/review.md) for `dispatch --role reviewer`, `review-show` and responses to every report. Close the original task once.
+
+Verify the run ID and files independently, run targeted tests and inspect the affected UI as needed. Automatic verification leaves the task in review. Follow [the Hub runbook](../docs/hub-runbook.md) for `verify create`, `verify check` with PASS and `task update <ID> --status done --stage done --progress 100`. For a [sample requested for feedback](../docs/operations/workflow.md), mark it with `workflow --sample` before dispatch. After technical checks, keep the task open for feedback. Record acceptance of the current sample before closing, or revise and verify on the same task. Complete release checks before release or push.
+
+Consult the Advisor ({{ADVISOR_MODEL}}) only with explicit user authorization. Register the consultation in the ledger. Critical priority and project settings alone grant no permission. Authorized consultations have no call or quota cap. Use a short, self-contained comparison for visual direction, architectural choices or arbitration after two reworks. Keep coding, debugging and raw repository access with the Executor. Pause for discussion if the same issue remains unresolved after three correction deliveries. Creative changes do not count.
 
 ## Human Approval Boundaries
 Always pause and ask the user before:

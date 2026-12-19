@@ -19,6 +19,19 @@ from tribody.providers import plan
 from tribody.store import TriBodyStore, utc_now
 
 
+def planned_run(store, name, prompt, workspace, *, task_id, execute, expect_provider=None, **kwargs):
+    task = next(t for t in store.get_tasks() if t["task_id"] == task_id)
+    kwargs.update(task_id=task_id, client=task.get("hub_provider", "Gemini"), expected_version=task["version"])
+    args = store, name, prompt, workspace
+    preview = dispatch_to_executor(*args, **kwargs, prepare_plan=execute)
+    if not execute or not preview["ok"]:
+        return preview
+    provider = (preview["selection"] or {}).get("provider", name)
+    return dispatch_to_executor(*args, **kwargs, execute=True, plan_id=preview["plan_id"],
+                                expect_provider=expect_provider or provider)
+
+
+
 class Lessons(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -103,15 +116,19 @@ class Lessons(unittest.TestCase):
         small = self.add("tiny")["id"]
         for _ in range(3):
             self.assertTrue(self.add(big)["pinned"])
-        self.assertFalse(self.add(big, "global")["pinned"])
-        before = self.path.read_bytes()
-        with self.assertRaises(ValueError):
-            self.add(big, supersedes=small)
-        self.assertEqual(self.path.read_bytes(), before)
+        self.assertTrue(self.add(big, "global")["pinned"])
+        self.assertTrue(self.add(big, supersedes=small)["pinned"])
+        for _ in range(5):
+            self.assertTrue(self.add(big)["pinned"])
+        result = self.cli("context", "--scope", "alpha")
+        self.assertGreater(result["omitted_count"], 0)
+        self.assertEqual(result["omitted_count"], len(result["index"]))
+        target = result["index"][0]
+        self.assertIn(target, self.cli("search", target, "--scope", "alpha")["text"])
         for i in range(6):
             memory.write(self.store, "user", scope="alpha", text=f"item{i}")
         active = memory.read(self.store)
-        self.assertLessEqual(len(memory.render(active, "alpha")[0].encode()), 2400)
+        self.assertLessEqual(len(memory.render(active, "alpha")[0].encode()), memory.CARD_BYTES)
         self.assertEqual(memory.render(active, "alpha", "item")[0].count("item"), 5)
         output, omitted = memory.render(active, "alpha", "字")
         self.assertTrue(omitted)
@@ -183,7 +200,7 @@ class Lessons(unittest.TestCase):
                 task = self.store.create_task("test", project="alpha", executor_mode=mode)
 
                 def dispatch(execute=False, expect_provider=None):
-                    return dispatch_to_executor(self.store, "configured", "work", self.a,
+                    return planned_run(self.store, "configured", "work", self.a,
                                                 execute=execute, task_id=task["task_id"],
                                                 expect_provider=expect_provider)
 
@@ -241,7 +258,7 @@ class Lessons(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps(kwargs["input"]), "")
 
             run.side_effect = echo
-            result = dispatch_to_executor(*args, **options, execute=True, expect_provider="DeepSeek")
+            result = planned_run(*args, **options, execute=True, expect_provider="DeepSeek")
             self.assertTrue(result["ok"], result)
             run.assert_called_once()
             sent = run.call_args.kwargs["input"]
@@ -264,7 +281,7 @@ class Lessons(unittest.TestCase):
 
             run.reset_mock()
             with patch.object(memory, "read", side_effect=OSError("ALPHA_CARD")):
-                degraded = dispatch_to_executor(*args, **options, execute=True, expect_provider="DeepSeek")
+                degraded = planned_run(*args, **options, execute=True, expect_provider="DeepSeek")
             self.assertTrue(degraded["ok"])
             run.assert_called_once()
             self.assertTrue(run.call_args.kwargs["input"].endswith(brief))
@@ -288,7 +305,7 @@ class Lessons(unittest.TestCase):
             with patch("tribody.executor.os", SimpleNamespace(name="nt", environ=os.environ)):
                 too_long = dispatch_to_executor(self.store, "custom", "x" * 32000, self.a, **options)
             self.assertEqual(too_long["memory_warning"], "memory skipped (command length)")
-            result = dispatch_to_executor(*args, **options, execute=True, wait=False)
+            result = planned_run(*args, **options, execute=True, wait=False)
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["memory_sha256"], preview["memory_sha256"])
             detach.assert_not_called()

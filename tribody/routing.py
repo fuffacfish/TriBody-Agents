@@ -7,6 +7,8 @@ import math
 from typing import Any
 
 from .config import EXECUTOR_PROFILES
+from .providers import DISPATCH_STEPS, QUOTA_GUIDANCE
+from .scheduler import CODEX_TIERS
 from .store import TriBodyStore, utc_now
 
 
@@ -180,8 +182,9 @@ def evaluate_routing(
     gate_en = f"Advisor ledger: {budget['used']} recorded ({budget['window_hours']:g}h); user-authorized consultations have no call or quota cap."
     gate_zh = f"顾问近 {budget['window_hours']:g} 小时已记录 {budget['used']} 次；经用户授权即可咨询，无次数与额度限制。"
     if config.get("hub_switch"):
-        notes_en.append("Dispatch by complexity: simple/normal/complex/expert; Sol 6.2 low/medium, Astra 6.3 medium/high. Preview and run use the same settings; low quota cannot be bypassed. Stop after three reworks.")
-        notes_zh.append("默认 Sol 6.2（低/中），复杂与攻坚用 Astra 6.3（中/高）。按难度决定推理强度，低于 5% 或额度未知先确认。")
+        tiers = ", ".join(f"{level} {model} {effort}" for level, (model, effort) in CODEX_TIERS.items())
+        notes_en.append(f"Codex simple/normal/complex/expert: {tiers}. Preview uses normal. Confirm low or unknown quota. Pause after three unresolved corrections to the same issue.")
+        notes_zh.append(f"Codex 档位：{tiers}。默认预览 normal，低于 5% 或额度未知先确认。")
 
     return {
         "hub_provider": roles.get("hub", {}).get("provider"),
@@ -201,11 +204,12 @@ def evaluate_routing(
         "summary_zh": "".join([summary_zh, *notes_zh, gate_zh]),
         "gate_budget": budget,
         "dispatch_policy": {
-            "hub_instruction": "主控先评估任务，给 dispatch 加 --complexity simple（小改）、normal（常规开发）、complex（跨模块调试）、expert（架构攻坚）。先去掉 --run 查看 selection 和各窗口 estimate_pct，再以同参数加 --run --wait 执行。低于 5% 或未知先提示，只有用户同意才可加 --confirm-low-quota。Claude 仅在用户明确授权后咨询，禁止自动访问。两轮返工可建议咨询，三轮后停下复盘。",
-            "complexities": ["simple", "normal", "complex", "expert"],
-            "default_model": "gpt-6.2-sol",
-            "attack_model": "gpt-6.3-astra",
-            "efforts": {"simple": "low", "normal": "medium", "complex": "medium", "expert": "high"},
+            "hub_instruction": DISPATCH_STEPS + QUOTA_GUIDANCE + "Claude 仅在用户明确授权后咨询，禁止自动访问。两轮返工可建议咨询，三轮后停下复盘。",
+            "complexities": list(CODEX_TIERS),
+            "default_model": CODEX_TIERS["normal"][0],
+            "attack_model": CODEX_TIERS["expert"][0],
+            "codex_models": {level: model for level, (model, _) in CODEX_TIERS.items()},
+            "efforts": {level: effort for level, (_, effort) in CODEX_TIERS.items()},
             "advisor_summary_below_pct": None,
             "advisor_breaker_below_pct": None,
             "advisor_requires_user_authorization": True,

@@ -31,6 +31,18 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(desktop.busy({'sessions': [{'status': 'running'}]}))
         self.assertFalse(desktop.busy({'tasks': [{'status': 'done'}], 'sessions': []}))
 
+    def test_terminal_run_with_stale_progress(self):
+        for result in ('failed', 'timeout', 'interrupted', 'done_unverified'):
+            task = dict(status='in_progress', run_id='RUN-1', run_result=result)
+            snapshot = dict(tasks=[task], sessions=[])
+            self.assertFalse(desktop.busy(snapshot))
+            self.assertIn('0 进行中', desktop.status(snapshot))
+            self.assertTrue(desktop.busy(dict(snapshot, sessions=[dict(session_id='RUN-2', status='running')])))
+            task['active_run_id'] = 'RUN-2'
+            self.assertTrue(desktop.busy(snapshot))
+        self.assertTrue(desktop.task_busy(dict(status='blocked', run_result='running')))
+        self.assertTrue(desktop.task_busy(dict(status='queued', run_id='RUN-1', run_result='failed')))
+
     def test_idle_despite_account_activity_and_history(self):
         self.assertFalse(desktop.busy({'sessions':[{'session_id':'COL-EXE-01','status':'running'}],
                                       'dispatches':[{'status':'active'}], 'tasks':[{'status':'done'}]}))

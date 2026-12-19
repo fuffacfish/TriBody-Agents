@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -33,6 +34,26 @@ def check_rules_sync(root: Path) -> None:
     body = "\n".join(lines).strip()
     if hashlib.sha256(agents.encode("utf-8")).digest() != hashlib.sha256(body.encode("utf-8")).digest():
         raise ValueError("Hub rules differ. Sync the bodies of AGENTS.md and .agents/rules/desktop.md.")
+
+
+def check_hub_references(root: Path) -> None:
+    manual = root / "docs/hub-runbook.md"
+    entry = (root / "AGENTS.md").read_text(encoding="utf-8")
+    if not manual.is_file() or "`docs/hub-runbook.md`" not in entry:
+        raise ValueError("AGENTS.md must reference the Hub runbook")
+    templates = root / "templates"
+    snippet = (templates / "AGENTS_SNIPPET.template.md").read_text(encoding="utf-8")
+    if "{{HUB_MODEL}}" not in snippet or "hub_provider" not in snippet:
+        raise ValueError("Use the selected Hub in the rules template")
+    for path in templates.glob("*.md"):
+        body = path.read_text(encoding="utf-8")
+        if re.search(r"(?i)\b(?:the hub|hub model)\s*(?:is|[:=(])\s*(?:gemini|codex|deepseek)|"
+                     r"\b(?:gemini|codex|deepseek)\s+(?:is the|as) hub\b", body):
+            raise ValueError(f"Hardcoded Hub in {path.name}")
+        if path.name in ("AGENTS_SNIPPET.template.md", "ADVISOR_GATE_BRIEF.md"):
+            links = re.findall(r"\]\(([^)]+)\)", body)
+            if not any((path.parent / link).resolve() == manual.resolve() for link in links):
+                raise ValueError(f"Missing Hub runbook link in {path.name}")
 
 
 def check_toolchain() -> dict[str, bool]:
@@ -65,6 +86,7 @@ def _post_json(url: str, payload: dict) -> dict:
 def main() -> int:
     try:
         check_rules_sync(ROOT)
+        check_hub_references(ROOT)
     except (ValueError, OSError) as exc:
         print(f"rules_sync: {exc}", file=sys.stderr)
         return 1

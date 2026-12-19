@@ -24,15 +24,18 @@ def sample(pct=80, reset_hours=5):
 class SchedulerTests(unittest.TestCase):
     def test_codex_defaults_by_complexity(self):
         expected = {
-            "simple": ("gpt-6.2-sol", "low"),
-            "normal": ("gpt-6.2-sol", "medium"),
+            "simple": ("gpt-6.2-sol", "medium"),
+            "normal": ("gpt-6.3-astra", "low"),
             "complex": ("gpt-6.3-astra", "medium"),
             "expert": ("gpt-6.3-astra", "high"),
         }
+        prompts = dict(simple="fix", normal="实现功能", complex="跨模块", expert="架构重构")
         for level, pair in expected.items():
             with self.subTest(level=level):
                 pick = choose("probe", sample(20), complexity=level)
                 self.assertEqual((pick["model"], pick["effort"]), pair)
+                inferred = choose(prompts[level], sample())
+                self.assertEqual((inferred["complexity"], inferred["model"], inferred["effort"]), (level, *pair))
 
     def test_thresholds_and_overrides(self):
         self.assertEqual(choose("minor fix", sample(80))["model"], "gpt-6.2-sol")
@@ -66,7 +69,8 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(pending_cost(rows, "Gemini", quota, quota_windows(quota)), {"7d": 4})
         self.assertEqual(pending_cost(rows, "Gemini", quota, {"10080": None}), {"10080": 4})
 
-    def test_argv_and_dry_run_no_write(self):
+    @patch("tribody.providers.deepseek.balance_snapshot", return_value={})
+    def test_argv_and_dry_run_no_write(self, balance):
         config = {"executors": {"codex": {"command": ["C:/codex.exe", "-c", "windows.sandbox=mxc",
             "exec", "-m", "gpt-6-sol", "-s", "workspace-write", "{prompt}"]}}}
         argv = resolve_executor_argv(config, "codex", "hello", "gpt-6.2-sol", "medium")
@@ -74,7 +78,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertIn("model_reasoning_effort=medium", argv)
         self.assertIn("windows.sandbox=mxc", argv)
         with tempfile.TemporaryDirectory() as tmp:
-            store = TriBodyStore(Path(tmp))
+            store = TriBodyStore(Path(tmp) / "state")
             config["hub_switch"] = True
             with patch.dict(os.environ, {"TRIBODY_EXECUTOR_CHILD": "0"}), patch.object(store, "get_config", return_value=config), patch.object(
                 store, "get_quotas", return_value={"executor": sample()}
@@ -82,7 +86,7 @@ class SchedulerTests(unittest.TestCase):
                 before = set(Path(tmp).iterdir())
                 result = dispatch_to_executor(store, "codex", "hello", Path(tmp))
                 self.assertEqual(before, set(Path(tmp).iterdir()))
-                self.assertEqual(result["selection"]["policy_version"], 1)
+                self.assertEqual(result["selection"]["policy_version"], 2)
                 self.assertIsNone(result["selection"]["estimate_pct"]["300"])
                 self.assertFalse(store.scheduler_path.exists())
 
@@ -96,9 +100,10 @@ class SchedulerTests(unittest.TestCase):
         config = {"executors": {"custom": {"command": ["tool", "--text", "{prompt}"]}}}
         self.assertEqual(resolve_executor_argv(config, "custom", "hello"), ["tool", "--text", "hello"])
 
-    def test_run_ledger_and_versioned_task(self):
+    @patch("tribody.providers.deepseek.balance_snapshot", return_value={})
+    def test_run_ledger_and_versioned_task(self, balance):
         with tempfile.TemporaryDirectory() as tmp:
-            store = TriBodyStore(Path(tmp))
+            store = TriBodyStore(Path(tmp) / "state")
             config = store.get_config()
             config["hub_switch"] = True
             config["executors"]["codex"]["command"] = ["C:/codex.exe", "exec", "-m", "old", "{prompt}"]
@@ -114,7 +119,7 @@ class SchedulerTests(unittest.TestCase):
                 result = dispatch_to_executor(store, "codex", "fix", Path(tmp), execute=True)
             self.assertTrue(result["ok"])
             self.assertIn("gpt-6.2-sol", launched.call_args.args[0])
-            self.assertEqual(store.get_tasks()[0]["policy_version"], 1)
+            self.assertEqual(store.get_tasks()[0]["policy_version"], 2)
             rows = store.scheduler_history()
             self.assertEqual(len(rows), 4)
             self.assertEqual(next(row for row in rows if row["phase"] == "after" and row["window"] == "300")["cost_pct"], 3)

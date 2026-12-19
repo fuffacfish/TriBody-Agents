@@ -22,7 +22,8 @@ class DeepSeekTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.ws = Path(tmp.name)
+        self.home = self.ws / "state"
         self.cfg = update_config(self.home, {"hub_switch": {"gemini_model": "Gemini 4 Neon"}})
         self.store = TriBodyStore(self.home)
         self.marker = "private-test-marker"
@@ -185,7 +186,7 @@ class DeepSeekTests(unittest.TestCase):
 
     @patch("tribody.executor.subprocess.run")
     def test_dispatch(self, run):
-        args = (self.store, "deepseek", "简报", self.home)
+        args = (self.store, "deepseek", "简报", self.ws)
         preview = dispatch_to_executor(*args)
         self.http.assert_not_called()
         self.assertNotIn(self.marker, str(preview))
@@ -233,7 +234,7 @@ class DeepSeekTests(unittest.TestCase):
         run.return_value = subprocess.CompletedProcess(
             [], 0, '{"usage":{"input_tokens":5,"output_tokens":7}}', '')
         result = dispatch_to_executor(
-            self.store, "deepseek", "简报", self.home,
+            self.store, "deepseek", "简报", self.ws,
             execute=True, complexity="normal", expect_provider="DeepSeek",
         )
         self.assertTrue(result["ok"], result)

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import quota_policy as policy
+from .codex_path import pinned_cli
 from .store import _read_json
 
 CACHE = "codex-rate-limits.json"
@@ -37,7 +38,9 @@ def resolve_codex_binary(config: dict) -> str | None:
     command = config.get("executors", {}).get("codex", {}).get("command")
     if isinstance(command, list) and command and isinstance(command[0], str):
         path = Path(command[0]).expanduser()
-        if path.is_absolute() and path.name.lower() in ("codex", "codex.exe") and path.is_file():
+        if path.is_absolute() and path.name.lower() == "codex.exe":
+            return pinned_cli(path)
+        if path.is_absolute() and path.name.lower() == "codex" and path.is_file():
             return str(path)
     # On Windows use the native binary so stopping App Server also closes its pipes.
     binary = shutil.which("codex.exe" if os.name == "nt" else "codex")

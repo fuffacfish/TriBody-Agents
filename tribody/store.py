@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager, nullcontext
 import datetime as dt
 import json
+import os
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -302,17 +306,191 @@ class TriBodyStore:
             _atomic_write_json(self.quotas_path, data)
             return data[role]
 
+    def _task_rows(self):
+        try:
+            rows = json.loads(self.tasks_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid task ledger")
+        return rows
+
     def get_tasks(self) -> list[dict[str, Any]]:
         with _LOCK:
-            raw = _read_json(self.tasks_path, [])
-            if not isinstance(raw, list):
-                return []
-            for t in raw:
-                if "stage" not in t:
-                    t["stage"] = "done" if t.get("status") == "done" else ("review" if t.get("status") == "review" else "execute")
-                if "progress" not in t:
-                    t["progress"] = STAGE_DEFAULT_PROGRESS.get(t["stage"], 50)
-            return raw
+            rows = self._task_rows()
+            for row in rows:
+                status = row.get("status")
+                row.setdefault("stage", status if status in ("review", "done") else "execute")
+                row.setdefault("progress", STAGE_DEFAULT_PROGRESS.get(row["stage"], 50))
+                row.setdefault("version", 0)
+            return rows
+
+    @contextmanager
+    def _locked_tasks(self):
+        from .quota_policy import writer
+
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with _LOCK, writer(self.tasks_path, blocking=True):
+            yield self._task_rows()
+
+    @contextmanager
+    def _task_write(self):
+        with self._locked_tasks() as rows:
+            yield rows
+            _atomic_write_json(self.tasks_path, rows)
+
+    @contextmanager
+    def _edit_task(self, task_id, expected_version=None, *, finishing=None, client=None,
+                   run_completion=False, with_rows=False):
+        from .handover import require_control
+        with self._task_write() as rows:
+            matches = [row for row in rows if row.get("task_id") == task_id]
+            if len(matches) != 1:
+                raise KeyError(f"Expected a unique task: {task_id}")
+            task = matches[0]
+            if task.get("status") == "archived":
+                raise ValueError("task_archived")
+            version = task.get("version", 0)
+            if task.get("active_run_id") != finishing:
+                raise ValueError("task_running" if not finishing else "stale_run")
+            if expected_version is not None and (type(expected_version) is not int or expected_version != version):
+                raise ValueError("stale_task_version")
+            if not (run_completion and finishing):
+                require_control(task, client, expected_version)
+            yield (task, rows) if with_rows else task
+            task["version"] = version + 1
+            task["updated_at"] = utc_now()
+
+    @staticmethod
+    def _validate_state(status, stage, progress, *, closing=False):
+        if status not in ("in_progress", "review", "blocked", "done") or stage not in VALID_STAGES:
+            raise ValueError("Invalid task status or stage")
+        if type(progress) is not int or not 0 <= progress <= 100:
+            raise ValueError("Invalid task progress")
+        if (status == "done", stage == "done", progress == 100) != (closing,) * 3:
+            raise ValueError("Completion requires verified receipt and consistent done state")
+        if (status == "review") != (stage == "review"):
+            raise ValueError("Inconsistent review state")
+
+    @staticmethod
+    def _invalidate(task):
+        task.pop("receipt_binding", None)
+        task["receipt_verified"] = None
+
+    def _start_run(self, task_id, version, run_id, workspace, *, client=None, plan_id=None,
+                   fingerprint=None, recheck=None, auto_rework=False, execution=None, review_request=None, issue=None, creative=None):
+        from .verify import project_matches
+        with self._edit_task(task_id, version, client=client) as task:
+            if not run_id or not project_matches(task, workspace, self, pin_default=True):
+                raise ValueError("task_workspace_mismatch")
+            workspace = workspace.resolve()
+            if task.get("status") == "done":
+                raise ValueError("task_done")
+            if plan_id is not None:
+                from .dispatch_plan import validate
+                if recheck is None:
+                    raise ValueError("plan_unavailable")
+                recheck(task)
+                validate(self, plan_id, fingerprint)
+            self._invalidate(task)
+            if review_request is not None:
+                from . import review
+                review.check(plan_id and client and version is not None)
+                review.begin(task, run_id, plan_id, **review_request)
+                return
+            if plan_id is not None:
+                task["plan_id"] = plan_id
+            if auto_rework:
+                from .acceptance import check_retry
+                check_retry(task, version)
+                task["active_auto_rework"] = True
+            from .workflow import begin
+            begin(task, run_id, auto_rework, issue, creative)
+            if execution and task.get("acceptance_plan"):
+                from .validation import freeze
+                freeze(task, workspace, run_id, execution, self)
+            else:
+                from .validation import freeze_snapshot
+                frozen, _, _ = freeze_snapshot(workspace, execution or {}, self)
+                task.update(snapshot=frozen["snapshot"], snapshot_digest=frozen["snapshot_digest"])
+            task.update(active_run_id=run_id, run_id=run_id, workspace=str(workspace),
+                        run_version=task.get("run_version", 0) + 1, run_result="running",
+                        status="in_progress", stage="execute", progress=20)
+
+    def _finish_run(self, task_id, run_id, result, *, review_completion=None, review_phase=None, reason=None, exit_code=None):
+        with self._edit_task(task_id, finishing=run_id, run_completion=True) as task:
+            from . import review
+            if review_phase:
+                sha256 = None
+                if result == "done_unverified":
+                    try:
+                        sha256 = review_completion(task)
+                    except review.SaveError:
+                        result, reason = "failed", "save_failed"
+                    except (ValueError, OSError, KeyError, RuntimeError, TypeError):
+                        result, reason = "failed", "binding_changed"
+                review.finish(task, run_id, result, reason, exit_code, sha256)
+                return result
+            if task.get("run_id") != run_id:
+                raise ValueError("stale_run")
+            if "validation" in task:
+                from .validation import finish
+                finish(task, run_id)
+            task.pop("active_run_id")
+            from .workflow import finish
+            finish(task, run_id, result)
+            if task.pop("active_auto_rework", False) and result == "done_unverified":
+                task["auto_rework_count"] = task.get("auto_rework_count", 0) + 1
+            task["run_result"] = result
+            if result == "done_unverified":
+                task.update(status="review", stage="review", progress=88)
+            else:
+                task.update(status="blocked", stage="execute", progress=40)
+            self._validate_state(task["status"], task["stage"], task["progress"])
+        return result
+
+    def recover_run(self, task_id, expected_version, run_id, reason, *, confirmed_stopped=False, client=None):
+        if (confirmed_stopped is not True or type(expected_version) is not int or
+                not run_id or not reason or not reason.strip()):
+            raise ValueError("Confirm the run has stopped and provide version, run ID and reason")
+        from . import review
+        task = None
+        inline = False
+        try:
+            with self._edit_task(task_id, expected_version, finishing=run_id, client=client) as task:
+                inline = bool(review.attempts(task)) and task.get("run_id") != run_id
+                if inline:
+                    review.check(client and os.getenv("TRIBODY_EXECUTOR_CHILD") != "1")
+                    review.finish(task, run_id, "interrupted", "interrupted")
+                else:
+                    if task.get("run_id") != run_id or task.get("run_result") != "running":
+                        raise ValueError("stale_run")
+                    detail = "Manual recovery: " + reason.strip()
+                    if "review_binding" in task:
+                        task["review_failure"] = review.interruption(task, client)
+                        detail = "主控确认复核已停止，手动恢复，中断原因未确定。"
+                    self._invalidate(task)
+                    task.pop("active_run_id")
+                    task.pop("active_auto_rework", None)
+                    from .workflow import finish
+                    finish(task, run_id, "interrupted")
+                    task.update(status="blocked", stage="execute", progress=40, run_result="interrupted")
+                    task.setdefault("events", []).append(dict(at=utc_now(), run_id=run_id,
+                                                             detail=detail))
+        except OSError:
+            if task is None or not (inline or "review_binding" in task):
+                raise
+            # A replace may have succeeded even if the writer reported an error.
+            try:
+                saved, = [row for row in self._task_rows() if row["task_id"] == task_id]
+                if saved == task and saved["version"] == expected_version + 1:
+                    return self._close_review_session(task_id, run_id, saved)
+            except (OSError, ValueError, KeyError):
+                pass
+            return review.recovery_required(task_id, run_id, expected_version)
+        if inline or "review_binding" in task:
+            return self._close_review_session(task_id, run_id, task)
+        return task
 
     def create_task(
         self,
@@ -326,28 +504,38 @@ class TriBodyStore:
         progress: int | None = None,
         policy_version: int | None = None,
         executor_mode: str | None = None,
+        receipt_verified: Any = None,
+        *, acceptance_level="auto", budget_minutes=None, delivery_type=None,
+        acceptance_brief=None, complexity=None, blind_review=False, expected_acceptance=None, creation_plan_id=None, _rows=None,
     ) -> dict[str, Any]:
         if owner not in ROLE_IDS:
             raise ValueError(f"owner must be one of {ROLE_IDS}")
         title = title.strip()
         if not title:
             raise ValueError("title is required")
-        resolved_stage = stage if stage in VALID_STAGES else ("done" if status == "done" else ("review" if status == "review" else "execute"))
-        resolved_progress = (
-            max(0, min(100, int(progress)))
-            if progress is not None
-            else STAGE_DEFAULT_PROGRESS.get(resolved_stage, 50)
-        )
+        if receipt_verified is not None:
+            raise ValueError("receipt_verified is read-only")
+        resolved_stage = stage if stage is not None else ("review" if status == "review" else "execute")
+        if resolved_stage == "review" and status == "in_progress":
+            status = "review"
+        if resolved_stage not in VALID_STAGES:
+            raise ValueError("Invalid stage")
+        resolved_progress = STAGE_DEFAULT_PROGRESS[resolved_stage] if progress is None else progress
+        self._validate_state(status, resolved_stage, resolved_progress)
         now = utc_now()
-        with _LOCK:
-            tasks = self.get_tasks()
+        with (self._task_write() if _rows is None else nullcontext(_rows)) as tasks:
             cfg = self.get_config()
+            task_id = f"T-{uuid.uuid4().hex[:6].upper()}"
+            while any(row.get("task_id") == task_id for row in tasks):
+                task_id = f"T-{uuid.uuid4().hex[:6].upper()}"
+            from .projects import bind_task
             task = {
-                "task_id": f"T-{uuid.uuid4().hex[:6].upper()}",
+                "task_id": task_id,
+                "version": 1,
                 "hub_provider": cfg["roles"]["hub"]["provider"],
                 "executor_mode": executor_mode or cfg.get("executor_mode", "Codex"),
                 "title": title,
-                "project": project.strip() or "default",
+                **bind_task(self, project.strip() or "default"),
                 "owner": owner,
                 "track": track,
                 "status": status,
@@ -360,42 +548,206 @@ class TriBodyStore:
                 "created_at": now,
                 "updated_at": now,
             }
-            if policy_version is None and self.get_config().get("hub_switch"):
+            if policy_version is None:
                 from .scheduler import POLICY_VERSION
                 policy_version = POLICY_VERSION
             if policy_version is not None:
                 task["policy_version"] = policy_version
+            from .acceptance import plan
+            task["acceptance_plan"] = plan(
+                self, acceptance_brief or (title + " " + notes), task.get("project_id", task["project"]),
+                acceptance_level=acceptance_level, budget_minutes=budget_minutes,
+                delivery_type=delivery_type, complexity=complexity, blind_review=blind_review)
+            if expected_acceptance is not None and task["acceptance_plan"] != expected_acceptance:
+                raise ValueError("plan_mismatch")
+            if creation_plan_id is not None:
+                if any(row.get("creation_plan_id") == creation_plan_id for row in tasks):
+                    raise ValueError("plan_mismatch")
+                task["creation_plan_id"] = creation_plan_id
             tasks.insert(0, task)
-            _atomic_write_json(self.tasks_path, tasks)
             return task
 
-    def update_task(self, task_id: str, **updates: Any) -> dict[str, Any]:
-        with _LOCK:
-            tasks = self.get_tasks()
-            for task in tasks:
-                if task.get("task_id") == task_id:
-                    now = utc_now()
-                    events = task.setdefault("events", [])
-                    for key in ("title", "project", "owner", "track", "status", "stage", "progress", "notes", "rework_count", "receipt_verified"):
-                        if key in updates and updates[key] is not None:
-                            task[key] = updates[key]
-                    if updates.get("status") == "done":
-                        task["stage"] = "done"
-                        task["progress"] = 100
-                        events.append({"at": now, "detail": "Marked done"})
-                    elif updates.get("status") == "review":
-                        task["stage"] = "review"
-                        task["progress"] = max(int(task.get("progress") or 0), 88)
-                        events.append({"at": now, "detail": "Moved to verification review"})
-                    elif updates.get("status") == "in_progress" and updates.get("rework_count") is not None:
-                        task["stage"] = "execute"
-                        task["progress"] = 50
-                        events.append({"at": now, "detail": f"Rework round #{task['rework_count']}"})
-                    task["events"] = events[-12:]
-                    task["updated_at"] = now
-                    _atomic_write_json(self.tasks_path, tasks)
-                    return task
-            raise KeyError(f"task not found: {task_id}")
+    def archive_task(self, task_id, *, client, expected_version, successor, reason):
+        from .config import HUB_PROVIDERS
+
+        if (client not in HUB_PROVIDERS or type(expected_version) is not int
+                or os.getenv("TRIBODY_EXECUTOR_CHILD") == "1"
+                or not isinstance(reason, str) or not reason.strip()):
+            raise ValueError("invalid_archive_request")
+        with self._edit_task(task_id, expected_version, client=client, with_rows=True) as (task, rows):
+            if task.get("status") != "blocked" or task.get("run_result") == "running":
+                raise ValueError("archive_requires_blocked")
+            matches = [row for row in rows if row.get("task_id") == successor]
+            if not successor or successor == task_id or len(matches) != 1:
+                raise ValueError("invalid_successor")
+            other = matches[0]
+            if (other.get("status") != "done" or other.get("receipt_verified") is not True
+                    or other.get("active_run_id") or other.get("run_result") == "running"
+                    or not task.get("project") or task["project"] != other.get("project")
+                    or task.get("project_id") != other.get("project_id")):
+                raise ValueError("invalid_successor")
+            if "review_binding" in task or "review_retry_of" in task or "reviews" in task:
+                old, new = task.get("review_binding"), other.get("review_binding")
+                if (not isinstance(old, dict) or not isinstance(new, dict)
+                        or not old.get("target") or not old.get("run")
+                        or any(old.get(k) != new.get(k) for k in ("target", "run", "run_version"))):
+                    raise ValueError("review_successor_mismatch")
+            task["archive"] = dict(from_status=task["status"], successor=successor,
+                                   at=utc_now(), reason=reason.strip(), client=client)
+            task["status"] = "archived"
+        return task
+
+    def _archive_failed_reviews(self, task, rows, client):
+        from . import handover, review
+        from .config import HUB_PROVIDERS
+
+        if (client not in HUB_PROVIDERS or os.getenv("TRIBODY_EXECUTOR_CHILD") == "1"
+                or task.get("executor_mode") != "Codex" or task.get("review_failure")
+                or task.get("receipt_verified") is not True or task.get("run_result") != "done_unverified"
+                or not task.get("project") or not isinstance(task.get("review_binding"), dict)):
+            return []
+
+        def identity(row):
+            bound = row["review_binding"].copy()
+            version = bound["version"]
+            review.check((type(version) is int and version > 0)
+                         or (isinstance(version, str) and re.fullmatch("[0-9a-f]{64}", version)))
+            if isinstance(version, str) or "snapshot_hash" in bound or "run_version" in bound:
+                review.check(re.fullmatch("sha256:[0-9a-f]{64}", bound.pop("snapshot_hash"))
+                             and type(bound["run_version"]) is int and bound["run_version"] > 0)
+            return bound
+
+        invalid = (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError)
+        try:
+            bound = identity(task)
+            reports = task["reviews"]
+            created = dt.datetime.fromisoformat(task["created_at"].replace("Z", "+00:00"))
+            review.check(isinstance(bound["target"], str) and bound["target"]
+                         and bound["target"] != task["task_id"] and isinstance(bound["run"], str)
+                         and bound["run"].strip()
+                         and isinstance(bound["files"], dict) and bound["files"]
+                         and all(bound["files"])
+                         and all(re.fullmatch("[0-9a-f]{64}", h)
+                                 for h in [bound["brief"], *bound["files"].values()])
+                         and set(reports) == {"blind", "compare"}
+                         and reports["compare"]["run_id"] == task["run_id"]
+                         and len({bound["run"], task["run_id"], reports["blind"]["run_id"]}) == 3)
+            for offset, phase in enumerate(("compare", "blind")):
+                entry = reports[phase]
+                if "snapshot_hash" in task["review_binding"]:
+                    review.check(entry["binding_hash"] == review.digest(task["review_binding"])
+                                 and entry["run_version"] == task["run_version"] - offset)
+                review.report(self, entry)
+        except invalid:
+            return []
+
+        archived = []
+        counts = Counter(r["task_id"] for r in rows if isinstance(r.get("task_id"), str))
+        position = rows.index(task)
+        # create_task prepends rows, including retries. Timestamps have second precision.
+        for index, old in enumerate(rows):
+            if (old.get("status") not in ("blocked", "in_progress") or old.get("active_run_id")
+                    or old.get("run_result") not in ("failed", "timeout", "interrupted")
+                    or old.get("executor_mode") != "Codex" or "archive" in old
+                    or old.get("receipt_verified") or old.get("project") != task["project"]
+                    or old.get("project_id") != task.get("project_id") or not old.get("review_failure")):
+                continue
+            try:
+                key, version = old["task_id"], old["version"]
+                when = dt.datetime.fromisoformat(old["created_at"].replace("Z", "+00:00"))
+                if (when > created or (when == created and index <= position)
+                        or not isinstance(key, str) or not key or key == bound["target"]
+                        or counts[key] != 1
+                        or type(version) is not int or version < 1 or identity(old) != bound
+                        or handover.pending(old.get("handover", []), version)):
+                    continue
+                handover.require_control(old, client, version)
+                info = review.failure(old)
+                reason = info["reason"]
+                expected = reason if reason in ("timeout", "interrupted") else "failed"
+                previous = old.get("reviews", {})
+                if (old["run_result"] != expected or not isinstance(previous, dict)
+                        or set(previous) != ({"blind"} if info["phase"] == "compare" else set())
+                        or (previous and previous["blind"]["run_id"] == old["run_id"])):
+                    continue
+            except invalid:
+                continue
+            now = utc_now()
+            old.update(status="archived", version=version + 1, updated_at=now,
+                       archive=dict(from_status=old["status"], successor=task["task_id"], at=now,
+                                    client=client, source="auto_review", reason="同一成果的接续复核已验收结单"))
+            archived.append(key)
+        return archived
+
+    def update_task(self, task_id: str, *, expected_version=None, client=None, **updates: Any) -> dict[str, Any]:
+        from .verify import require_verified
+
+        fields = {"title", "project", "owner", "track", "status", "stage", "progress", "notes", "rework_count"}
+        changes = {k: v for k, v in updates.items() if v is not None}
+        if changes.keys() - fields:
+            raise ValueError("Unknown or read-only task field")
+        if "owner" in changes and changes["owner"] not in ROLE_IDS:
+            raise ValueError("Invalid owner")
+        if "rework_count" in changes and (type(changes["rework_count"]) is not int or changes["rework_count"] < 0):
+            raise ValueError("Invalid rework count")
+        with self._edit_task(task_id, expected_version, client=client, with_rows=True) as (task, rows):
+            if changes.get("rework_count", 0) < task.get("rework_count", 0) and "rework_count" in changes:
+                raise ValueError("Cannot decrease rework count")
+            closing = changes.get("status") == "done"
+            if closing:
+                if changes.keys() - {"status", "stage", "progress"}:
+                    raise ValueError("Close separately from other changes")
+                waiting = task.get("workflow", {}).get("awaiting_sample_run")
+                if waiting and waiting == task.get("run_id"):
+                    raise ValueError("小样待用户反馈，请在原单继续，或在用户明确同意本阶段完成后用 "
+                                     f"workflow --run-id {waiting} --status confirmed 记录决定、依据和来源。")
+                changes.setdefault("stage", "done")
+                changes.setdefault("progress", 100)
+                require_verified(task, self)
+            else:
+                if task.get("status") == "done" or ("project" in changes and (task.get("workspace") or task.get("handover"))):
+                    raise ValueError("Closed task or bound workspace")
+                self._invalidate(task)
+                if changes.get("status") == "review" or changes.get("stage") == "review":
+                    changes.setdefault("status", "review")
+                    changes.setdefault("stage", "review")
+                    changes.setdefault("progress", 88)
+                elif changes.get("status") in ("in_progress", "blocked"):
+                    changes.setdefault("stage", "execute")
+                    changes.setdefault("progress", 50)
+                elif "stage" in changes and task.get("status") == "review":
+                    changes["status"] = "in_progress"
+                if (task.get("review_failure") and task.get("run_result") in ("failed", "timeout", "interrupted")
+                        and changes.get("status") in ("in_progress", "review")):
+                    raise ValueError("复核已停止，请用 review-show 核对原因并在原任务复核，不能手动恢复运行")
+            project_changed = False
+            if "project" in changes:
+                from .projects import bind_task
+                previous_id = task.get("project_id")
+                previous_name = task["project"].strip().casefold()
+                task.pop("project_id", None)
+                changes.update(bind_task(self, changes["project"]))
+                project_changed = (changes["project"].strip().casefold() != previous_name
+                                   and not (previous_id and previous_id == changes.get("project_id")))
+            if project_changed and task.get("workflow"):
+                raise ValueError("workflow_project_bound")
+            if changes.keys() & {"title", "notes"} and any(task.get(k) != changes[k] for k in changes.keys() & {"title", "notes"}):
+                from .workflow import supersede
+                supersede(task)
+            task.update(changes)
+            if changes.keys() & {"title", "notes", "project"}:
+                from .acceptance import strengthen
+                strengthen(self, task, project_changed=project_changed)
+            task.setdefault("stage", "review" if task.get("status") == "review" else "execute")
+            task.setdefault("progress", STAGE_DEFAULT_PROGRESS.get(task["stage"], 50))
+            self._validate_state(task["status"], task["stage"], task["progress"], closing=closing)
+            if "status" in changes:
+                events = task.setdefault("events", [])
+                events.append({"at": utc_now(), "detail": f"Status: {task['status']}"})
+                task["events"] = events[-12:]
+            archived = self._archive_failed_reviews(task, rows, client) if closing and expected_version is not None else []
+        result = dict(task, auto_archived_reviews=archived) if closing else task
+        return result
 
     def get_decisions(self) -> list[dict[str, Any]]:
         with _LOCK:
@@ -443,6 +795,33 @@ class TriBodyStore:
             raw = _read_json(self.sessions_path, [])
             return raw if isinstance(raw, list) else []
 
+    def _review_sessions(self):
+        # A failed read must never become an empty list for a subsequent write.
+        try:
+            rows = json.loads(self.sessions_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid sessions")
+        return rows
+
+    def _close_review_session(self, task_id, run_id, result):
+        from .quota_policy import writer
+
+        try:
+            with _LOCK, writer(self.sessions_path, blocking=True):
+                rows = self._review_sessions()
+                for row in rows:
+                    if (row.get("session_id") == run_id and row.get("task_id") == task_id
+                            and row.get("role") == "executor" and row.get("status") == "running"):
+                        state = result.get("run_result", "stopped")
+                        row.update(status="done", label=f"codex ({state})", updated_at=utc_now())
+                        _atomic_write_json(self.sessions_path, rows)
+                        break
+        except Exception:
+            return dict(result, session_warning="Could not confirm review session closure.")
+        return result
+
     def upsert_session(
         self,
         session_id: str,
@@ -450,14 +829,18 @@ class TriBodyStore:
         label: str,
         status: str = "running",
         task_id: str | None = None,
+        *, review_start=False,
     ) -> dict[str, Any]:
         if role not in ROLE_IDS:
             raise ValueError(f"role must be one of {ROLE_IDS}")
-        with _LOCK:
-            sessions = self.get_sessions()
+        from .quota_policy import writer
+        with _LOCK, (writer(self.sessions_path, blocking=True) if review_start else nullcontext()):
+            sessions = self._review_sessions() if review_start else self.get_sessions()
             now = utc_now()
             for row in sessions:
                 if row.get("session_id") == session_id:
+                    if review_start:
+                        raise ValueError("Duplicate review session")
                     row.update(role=role, label=label, status=status, task_id=task_id, updated_at=now)
                     _atomic_write_json(self.sessions_path, sessions)
                     return row
@@ -473,7 +856,19 @@ class TriBodyStore:
             _atomic_write_json(self.sessions_path, sessions[:60])
             return row
 
-    def record_dispatch(
+    def record_dispatch(self, source, target, summary, kind="dispatch", status="active",
+                        task_id=None, receipt_hash=None, *, client=None, expected_version=None):
+        from .handover import require_control
+        from .quota_policy import writer
+        if task_id:
+            with _LOCK, writer(self.tasks_path, blocking=True):
+                for task in self._task_rows():
+                    if task.get("task_id") == task_id:
+                        require_control(task, client, expected_version)
+                return self._record_event(source, target, summary, kind, status, task_id, receipt_hash)
+        return self._record_event(source, target, summary, kind, status, task_id, receipt_hash)
+
+    def _record_event(
         self,
         source: str,
         target: str,

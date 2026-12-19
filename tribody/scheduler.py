@@ -7,10 +7,16 @@ import statistics
 from .quota_policy import MIN_SAMPLES, EXPIRE, stamp
 from typing import Any
 
-POLICY_VERSION = 1
+POLICY_VERSION = 2
 MODELS = {"sol": "gpt-6.2-sol", "astra63": "gpt-6.3-astra"}
 EFFORTS = ("low", "medium", "high")
-COMPLEXITIES = ("simple", "normal", "complex", "expert")
+CODEX_TIERS = {
+    "simple": (MODELS["sol"], "medium"),
+    "normal": (MODELS["astra63"], "low"),
+    "complex": (MODELS["astra63"], "medium"),
+    "expert": (MODELS["astra63"], "high"),
+}
+COMPLEXITIES = tuple(CODEX_TIERS)
 _WINDOW_ALIASES = {"5h": "300", "7d": "10080"}
 
 
@@ -74,9 +80,9 @@ def choose(prompt: str, quota: dict[str, Any], *, complexity: str | None = None,
     task_class = complexity or infer_complexity(prompt)
     windows = quota_windows(quota, stale_seconds)
     remaining = min((w["remaining_pct"] for w in windows.values()), default=None)
-    profile = "astra63" if task_class in ("complex", "expert") else "sol"
-    chosen_model = model or MODELS[profile]
-    chosen_effort = effort or {"simple": "low", "normal": "medium", "complex": "medium", "expert": "high"}[task_class]
+    default_model, default_effort = CODEX_TIERS[task_class]
+    chosen_model = model or default_model
+    chosen_effort = effort or default_effort
     allowed = confirmed_low_quota or (remaining is not None and remaining >= 5)
     why = "Model and effort selected by complexity"
     if remaining is None:

@@ -39,11 +39,21 @@ def state():
         return None
 
 
+def task_busy(task):
+    result = task.get('run_result')
+    if task.get('active_run_id') or result == 'running':
+        return True
+    stage = str(task.get('status', '')).lower()
+    if stage == 'in_progress' and task.get('run_id') and result in ('failed', 'timeout', 'interrupted', 'done_unverified'):
+        return False
+    return stage in ACTIVE
+
+
 def busy(snapshot):
     if snapshot is None:
         return True
     # Account activity and old dispatch records are not running local jobs.
-    return any(t.get('status') in ACTIVE for t in snapshot.get('tasks', [])) or any(
+    return any(task_busy(t) for t in snapshot.get('tasks', [])) or any(
         s.get('status') in ACTIVE and (s.get('session_id', 'RUN-').startswith('RUN-') or s.get('task_id'))
         for s in snapshot.get('sessions', []))
 
@@ -52,7 +62,7 @@ def status(snapshot):
     if snapshot is None:
         return '服务：离线 · 任务：未知'
     tasks = snapshot['tasks']
-    count = sum(str(t.get('status', '')).lower() in ACTIVE for t in tasks if isinstance(t, dict))
+    count = sum(task_busy(t) for t in tasks if isinstance(t, dict))
     return f'服务：运行中 · 任务：{count} 进行中 / {len(tasks)} 总计'
 
 

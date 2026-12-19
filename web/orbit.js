@@ -102,9 +102,8 @@
       let offline = false;
       let dirty = true;
       let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      let yaw = -0.18;
-      let pitch = 0.16;
-      let zoom = 1.0;
+      const defaultView = { yaw: -0.18, pitch: -0.18 - Math.PI / 36, zoom: 1.0 };
+      let { yaw, pitch, zoom } = defaultView;
       let panX = 0;
       let panY = 0;
       let velocity = 0;
@@ -140,7 +139,7 @@
         const b = document.createElement('button');
         b.type = 'button';
         b.dataset.node = id;
-        // Never tween a label through another one when it switches sides.
+        // The frame loop owns horizontal easing and follows the live projection.
         b.style.transition = 'none';
         b.style.setProperty('--node-color', m.color);
         b.innerHTML = `<strong>${esc(m.name)}</strong><small>${esc(m.provider)}</small>`;
@@ -573,7 +572,94 @@
         }
       }
 
-      function draw() {
+      const labelLayout = new Map();
+      function layoutLabels(w, now) {
+        const risk = gap => Math.max(0, 22 - gap) + 6 * Math.max(0, -gap);
+        let current = 0, busy = false;
+        const rows = ['hub', 'advisor', 'executor'].map((id, i) => {
+          const p = points.find(point => point.id === id);
+          const old = labelLayout.get(id);
+          const side = old?.side ?? (i ? 1 : -1);
+          if (side > 0) current |= 1 << i;
+          if (old && now - old.start < 240) busy = true;
+          // Look ahead through fade-out, ignoring jumps and stale samples.
+          const dt = old ? now - old.time : 0;
+          const dx = old ? p.x - old.x : 0, dy = old ? p.y - old.y : 0;
+          const k = !paused && dt > 0 && dt <= 100 && Math.hypot(dx, dy) <= dt
+            ? Math.min(160 / dt, 48 / (Math.hypot(dx, dy) || 1)) : 0;
+          return { p, old, side, future: { x: p.x + dx * k, y: p.y + dy * k, r: p.r } };
+        });
+
+        function candidates(stars) {
+          return stars.map((p, i) => {
+            const { w: lw, h: lh } = nodeSizes[rows[i].p.id];
+            const y = p.y - lh / 2, bottom = y + lh;
+            return [-1, 1].map(side => {
+              const x = p.x + side * (p.r + 14 + lw / 2) - lw / 2;
+              const right = x + lw;
+              let cost = 3 * risk(Math.min(x, w - right));
+              for (const q of stars) {
+                if (q === p) continue;
+                const dx = Math.max(x - q.x, q.x - right, 0);
+                const dy = Math.max(y - q.y, q.y - bottom, 0);
+                cost += risk(Math.hypot(dx, dy) - q.r);
+              }
+              return { x, y, right, bottom, cost };
+            });
+          });
+        }
+        function score(options, mask) {
+          const boxes = options.map((pair, i) => pair[(mask >> i) & 1]);
+          let total = 0;
+          for (const [i, a] of boxes.entries()) {
+            total += a.cost;
+            for (let j = 0; j < i; j++) {
+              const b = boxes[j];
+              total += 2 * risk(Math.max(a.x - b.right, b.x - a.right,
+                a.y - b.bottom, b.y - a.bottom));
+            }
+          }
+          return total;
+        }
+        const live = candidates(rows.map(row => row.p));
+        const ahead = candidates(rows.map(row => row.future));
+        const costs = [];
+        let best = 0;
+        for (let mask = 0; mask < 8; mask++) {
+          let cost = score(live, mask) + 0.6 * score(ahead, mask);
+          rows.forEach(({ old }, i) => {
+            if ((mask ^ current) & (1 << i)) {
+              cost += old ? (i === 2 ? 9 : 20) + (now - old.start < 400 ? 30 : 0)
+                : (i === 2 ? 0.1 : 0.3);
+            }
+          });
+          costs.push(cost);
+          if (cost < costs[best]) best = mask;
+        }
+        // Take the safest first step toward the joint solution, even if
+        // neither individual switch alone would improve the layout.
+        if (!paused && labelLayout.size) {
+          let next;
+          for (const bit of [4, 2, 1]) {
+            if (busy || !((current ^ best) & bit)) continue;
+            const step = current ^ bit;
+            if (next === undefined || costs[step] < costs[next]) next = step;
+          }
+          best = next ?? current;
+        }
+        return rows.map(({ p, old, side }, i) => {
+          const target = (best >> i) & 1 ? 1 : -1;
+          const start = paused || !old ? -Infinity : target === side ? old.start : now;
+          labelLayout.set(p.id, { side: target, start, x: p.x, y: p.y, time: now });
+          const age = now - start;
+          const out = age < 100;
+          const t = out ? 1 - age / 100 : Math.min(1, (age - 100) / 140);
+          const box = live[i][(out ? -target : target) > 0 ? 1 : 0];
+          return { p, tx: box.x, ty: box.y, opacity: t * t * (3 - 2 * t) };
+        });
+      }
+
+      function draw(now) {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
         const dpr = Math.min(devicePixelRatio || 1, 1.5);
@@ -626,11 +712,10 @@
         drawCurve(ring(C, 0.50, 0.08), w, h, amber, { alpha: 0.65, width: 1.1, samples: 40 });
         drawCurve(u => mainOrbit(orbitPhase - 0.14 + u * 0.14), w, h, mint, { alpha: 0.48, width: 2.1, samples: 20 });
 
-        // In live mode an idle route has no trace that could look like traffic.
+        // Dispatch and receipt guides are demo-only.
         if (state?.is_demo) {
           drawCurve(tracks.dispatch, w, h, blue, { alpha: 0.28, width: 1, samples: 36 });
           drawCurve(tracks.receipt, w, h, mint, { alpha: 0.28, width: 1, samples: 36 });
-          drawCurve(tracks.consultHub, w, h, amber, { alpha: 0.22, width: 1, samples: 36 });
         }
 
         // Active luminous transfer streams
@@ -639,6 +724,11 @@
         const consLit = drawLightStream(tracks.consultHub, amber, 'hub', 'advisor', w, h, 0.62)
           || drawLightStream(u => tracks.consultHub(1 - u), amber, 'advisor', 'hub', w, h, 0.18);
         drawLightStream(tracks.consultExec, amber, 'executor', 'advisor', w, h, 0.45);
+
+        // Show the idle Hub–Advisor guide only while connected.
+        if (state && !offline && !consLit) {
+          drawCurve(tracks.consultHub, w, h, amber, { alpha: light ? 0.36 : 0.26, width: 1, dashed: true, samples: 44 });
+        }
 
         const nodeMeta = new Map();
         const nodesList = state?.nodes || [];
@@ -692,40 +782,14 @@
           flushBucket(buckets[i + 1], isDark);
         }
 
-        // Lay out fixed bodies first, then the moving one. Use cached sizes only.
-        const placed = [];
-        for (const id of ['hub', 'advisor', 'executor']) {
-          const p = points.find(point => point.id === id);
-          const b = nodeButtons[id];
-          const { w: lw, h: lh } = nodeSizes[id];
-          const left = p.x - p.r - lw - 14;
-          const right = p.x + p.r + 14;
-          const sideY = p.y - lh / 2;
-          const centerX = p.x - lw / 2;
-          const below = p.y + p.r + 10;
-          const above = p.y - p.r - lh - 10;
-          const hub = id === 'hub';
-          const candidates = [
-            [hub ? left : right, sideY], [hub ? right : left, sideY],
-            [centerX, hub ? below : above], [centerX, hub ? above : below],
-          ];
-          // A narrow stage may require stacking above/below an earlier label.
-          for (const box of placed) candidates.push([centerX, box.y - lh - 6], [centerX, box.bottom + 6]);
-          let tx = 8, ty = 8, best = Infinity;
-          for (const [cx, cy] of candidates) {
-            const x = Math.round(Math.max(8, Math.min(w - lw - 8, cx)) * 2) / 2;
-            const y = Math.round(Math.max(8, Math.min(h - lh - 40, cy)) * 2) / 2;
-            const collision = placed.some(box => x < box.right + 5 && x + lw + 5 > box.x
-              && y < box.bottom + 5 && y + lh + 5 > box.y);
-            const covers = points.some(q => x < q.x + q.r && x + lw > q.x - q.r
-              && y < q.y + q.r && y + lh > q.y - q.r);
-            const score = (collision ? 2 : 0) + (covers ? 1 : 0);
-            if (score < best) { tx = x; ty = y; best = score; }
-            if (!score) break;
-          }
-          placed.push({ x: tx, y: ty, right: tx + lw, bottom: ty + lh });
+        for (const { p, tx, ty, opacity } of layoutLabels(w, now)) {
+          const b = nodeButtons[p.id];
           const zi = String(Math.round(100 - p.z * 10));
           const prevPos = lastNodePos[p.id];
+          if (opacity !== prevPos.opacity) {
+            b.style.opacity = opacity === 1 ? '' : String(opacity);
+            prevPos.opacity = opacity;
+          }
           if (tx !== prevPos.tx || ty !== prevPos.ty) {
             b.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
             prevPos.tx = tx;
@@ -806,10 +870,10 @@
           <div class="orbit-card-heading">
             <h2>${esc(n.name)}${provider ? ` · ${esc(provider)}` : ''}</h2>
             <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${ds ? 'API' : t(pKey)}</span>
-            <small class="empty-note">${esc(lang === 'zh' ? n.role_zh : n.role_en)}</small>
+            <small class="empty-note">${esc(lang === 'zh' ? n.role_zh : n.role_en)} · ${esc(n.active ? t('statusInProgress') : (lang === 'zh' ? '空闲' : 'Idle'))} · ${lang === 'zh' ? '并发' : 'Concurrent'} ${Number(n.concurrent) || 0}</small>
           </div>
           <dl>
-            <div><dt>${t(ds && n.id === 'hub' ? 'dsEntry' : 'model')}</dt><dd>${esc(formatModel(n.model) || t('unknown'))}</dd></div>
+            <div><dt>${t(ds && n.id === 'hub' ? 'dsEntry' : 'model')}</dt><dd>${esc(n.model || t('unknown'))}</dd></div>
             ${ds && n.id !== 'hub' && n.shared_with ? '' : `<div><dt>${t(ds ? 'dsBalance' : 'remaining')}</dt><dd>${pct}</dd></div>`}
             ${ds ? `<div><dt>${t('dsBilling')}</dt><dd>${t('dsMetered')}</dd></div>` : activity || !windows ? `<div><dt>${t(activity ? 'agyActivity' : 'burnRate')}</dt><dd>${activity || burn}</dd></div>` : ''}
             ${ds || windows ? '' : `<div><dt>${t(activity ? 'agyWindow' : 'eta')}</dt><dd>${activity ? esc(i18n.quotaWindow(n)) : eta}</dd></div>`}
@@ -846,12 +910,15 @@
           const b = nodeButtons[id];
           b.style.setProperty('--node-color', m.color);
           const n = state?.nodes?.find(item => item.id === id);
-          const model = formatModel(m.model);
-          const role = lang === 'zh' ? m.role_zh : m.role_en;
-          const subtitle = [model || role, n?.active ? t('statusInProgress') : '', n?.concurrent || '']
-            .filter(Boolean).join(' · ');
-          const provider = m.provider;
-          const nextHtml = `<strong>${esc(m.name)}${provider ? ` · ${esc(provider)}` : ''}</strong><small>${esc(subtitle)}</small>`;
+          const code = { hub: 'Hub', executor: 'Exec', advisor: 'Adv' }[id];
+          const model = formatModel(m.model).replace(/^(DeepSeek|Gemini|Claude|Codex)[ -]+/i, '').replace(/-/g, ' ');
+          const count = Number(n?.concurrent) || 0;
+          const status = n?.active ? t('statusInProgress') : (lang === 'zh' ? '空闲' : 'Idle');
+          const full = [m.name, m.role_zh, lang === 'en' && m.role_en, m.provider, m.model || t('unknown'),
+            status, (lang === 'zh' ? '并发 ' : 'Concurrent ') + count].filter(Boolean).join(' · ');
+          b.title = full;
+          b.setAttribute('aria-label', full);
+          const nextHtml = `<strong><span>${code}</span> ${esc(m.provider)}</strong><small>${esc(model || t('unknown'))}${count ? ' · ' + count : ''}${n?.active ? '<i></i>' : ''}</small>`;
           if (nextHtml !== lastButtonHtml[id]) {
             b.innerHTML = nextHtml;
             lastButtonHtml[id] = nextHtml;
@@ -876,7 +943,9 @@
       });
 
       function resetView() {
-        yaw = -0.18; pitch = 0.16; zoom = 1.0; panX = 0; panY = 0; velocity = 0; tiltVelocity = 0;
+        labelLayout.clear();
+        ({ yaw, pitch, zoom } = defaultView);
+        panX = 0; panY = 0; velocity = 0; tiltVelocity = 0;
         invalidate();
       }
 
@@ -1017,7 +1086,7 @@
           dirty = true;
         }
         if (dirty) {
-          draw();
+          draw(now);
           dirty = false;
         }
         if (!paused || drag || Math.abs(velocity) + Math.abs(tiltVelocity) > 0.00002) {

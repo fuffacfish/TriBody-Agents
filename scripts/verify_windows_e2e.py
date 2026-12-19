@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -47,10 +48,32 @@ def environment(home):
     return env
 
 
-def cli(env, *args, structured=True):
-    result = subprocess.run([sys.executable, "-m", "tribody", *args], cwd=ROOT,
+# Exercise the CLI in a separate process with only the project root and
+# quota sources replaced. The three commands are absolute fixture paths.
+FIXTURE_CLI = """
+import os
+from pathlib import Path
+from tribody import executor, memory
+from tribody.store import utc_now
+from tribody.__main__ import main
+memory.ROOT = Path(os.environ["TRIBODY_HOME"]).parent
+executor.pools = lambda *_: {"Codex": dict(remaining_pct=80, window_label="5h", synced_at=utc_now())}
+raise SystemExit(main())
+"""
+
+
+def cli(env, *args, structured=True, fixture=False, expected=0):
+    entry = ["-c", FIXTURE_CLI] if fixture else ["-m", "tribody"]
+    result = subprocess.run([sys.executable, *entry, *args], cwd=ROOT,
                             env=env, capture_output=True, timeout=40)
-    require(result.returncode == 0, f"CLI {args[0]} failed: {result.stderr.decode('utf-8', errors='replace')}")
+    if result.returncode != expected:
+        try:
+            reason = json.loads(result.stdout).get("state")
+        except (ValueError, AttributeError):
+            reason = None
+        if not isinstance(reason, str) or not re.fullmatch("[a-z_]{1,64}", reason):
+            reason = "unexpected_exit"
+        raise AssertionError(f"CLI {args[0]} failed ({result.returncode}): {reason}")
     output = result.stdout.decode("utf-8")  # Strict: catches broken Windows console encoding.
     require("\ufffd" not in output, "Replacement characters in CLI output")
     return json.loads(output) if structured else output
@@ -75,6 +98,8 @@ def kill_tree(proc):
 
 @contextmanager
 def service(home, *flags):
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps({"collectors": {"codex_quota": {"enabled": False}}}))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -144,27 +169,24 @@ def chinese_cli(root):
 
 
 def executors(root):
-    home, workspace, binaries = root / "data", root / "中文 workspace", root / "fake-bin"
-    workspace.mkdir()
+    home, workspace, binaries = root / "data", root / "projects" / "中文 workspace", root / "fake-bin"
+    workspace.mkdir(parents=True)
     binaries.mkdir()
     env = environment(home)
-    env["PATH"] = str(binaries) + os.pathsep + env.get("PATH", "")
     cli(env, "init")
     (binaries / "codex.cmd").write_text("@echo off\r\necho fake-codex-ok\r\nexit /b 0\r\n", encoding="ascii")
     (workspace / "test_receipt.py").write_text(
         "import unittest\nfrom pathlib import Path\nclass Receipt(unittest.TestCase):\n"
         " def test_output(self):\n"
-        "  logs = list(Path('../data/runs').glob('*.log'))\n"
+        "  logs = list(Path('../../data/runs').glob('*.log'))\n"
         "  self.assertEqual(len(logs), 1)\n"
         "  self.assertIn('fake-codex-ok', logs[0].read_text(encoding='utf-8'))\n", encoding="utf-8")
-    args = ("dispatch", "--workspace", str(workspace), "--run")
-    result = cli(env, *args, "--exec", "codex", "--wait", "--verify-cmd", "python -m unittest discover -s .", "中文执行任务")
-    require(result["states"] == ["queued", "running", "done_unverified", "verified"], "CMD state chain")
-    require(result["verification"]["verdict"] == "PASS", "Receipt failed")
     script = binaries / "worker.ps1"
     script.write_text("param([string]$Brief)\n[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\nWrite-Output $Brief\nexit 0\n", encoding="utf-8-sig")
     config_path = home / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["collectors"]["codex_quota"]["enabled"] = False
+    config["executors"]["codex"]["command"] = [str(binaries / "codex.cmd"), "exec", "{prompt}"]
     config["executors"]["powershell"] = {"command": [str(script), "{prompt}"]}
     # Handshake: the async child cannot finish until CLI has returned and releases it.
     worker = workspace / "async_worker.py"
@@ -175,11 +197,48 @@ def executors(root):
                       " time.sleep(.1)\nPath('finished').write_text('ok')\n", encoding="utf-8")
     config["executors"]["async"] = {"command": [sys.executable, str(worker)]}
     config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-    result = cli(env, *args, "--exec", "powershell", "--wait", "中文执行任务")
+    base = ("dispatch", "--workspace", str(workspace))
+    old = cli(env, *base, "--run", "--exec", "codex", "--wait", "中文执行任务",
+              fixture=True, expected=1)
+    require(old["state"] == "plan_context_required" and not old["ok"], "Legacy run accepted")
+    require(not list((home / "runs").glob("*")), "Legacy run created artifacts")
+
+    def planned(name, summary, *flags):
+        task = cli(env, "task", "create", summary, "--project", workspace.name, fixture=True)
+        args = (*base, "--exec", name, "--task-id", task["task_id"], "--client", task["hub_provider"],
+                "--expected-version", str(task["version"]), "--operation", "test", *flags, summary)
+        provider = "Codex" if name == "codex" else name
+
+        def check(out):
+            require(out["dry_run"] and out["preflight"]["executable"] and
+                    out["task_version"] == task["version"], "Preflight failed")
+            pick = out["selection"]
+            if name == "codex":
+                require(pick["allowed"] and pick["provider"] == provider and
+                        pick["projected_pct"] == 80 and pick["estimate_pct"] == {"5h": None},
+                        "Unexpected quota or approval")
+            else:
+                require(pick is None and out["executor"] == name, "Wrong local executor")
+
+        preview = cli(env, *args, fixture=True)
+        check(preview)
+        require("plan_id" not in preview, "Preview issued plan")
+        lock = ("--expect-provider", provider)
+        plan = cli(env, *args, *lock, "--prepare-plan", fixture=True)
+        check(plan)
+        require(plan["plan_id"], "Missing plan")
+        return (*args, *lock, "--run", "--plan-id", plan["plan_id"])
+
+    result = cli(env, *planned("codex", "中文执行任务", "--wait", "--verify-cmd",
+                               "python -m unittest discover -s ."), fixture=True)
+    require(result["states"] == ["queued", "running", "done_unverified", "verified"], "CMD state chain")
+    require(result["verification"]["verdict"] == "PASS", "Receipt failed")
+    result = cli(env, *planned("powershell", "中文执行任务", "--wait"), fixture=True)
     require(result["states"] == ["queued", "running", "done_unverified"], "PS1 state chain")
     require("中文执行任务" in (home / result["log_file"]).read_text(encoding="utf-8"), "PS1 argument lost")
+    args = planned("async", "异步执行任务")
     started = time.monotonic()
-    result = cli(env, *args, "--exec", "async", "异步执行任务")
+    result = cli(env, *args, fixture=True)
     # Open the process before releasing the worker, so PID reuse cannot confuse exit checks.
     import ctypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -203,7 +262,7 @@ def executors(root):
     require((workspace / "finished").read_text() == "ok", "Async worker did not complete")
     shutil.rmtree(home)
     shutil.rmtree(workspace)
-    return {"cmd_receipt": "PASS", "ps1": "done_unverified", "async": "running", "directories_deleted": True}
+    return {"legacy_rejected": True, "planned_runs": 3, "cmd_receipt": "PASS", "ps1": "done_unverified", "async": "running", "directories_deleted": True}
 
 
 def concurrent_inbox(root):
@@ -262,7 +321,7 @@ def main():
             report["checks"][name] = {"status": "passed", "detail": detail}
         except Exception as exc:
             report["ok"] = False
-            report["checks"][name] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+            report["checks"][name] = {"status": "failed", "error": str(exc) if isinstance(exc, AssertionError) else type(exc).__name__}
     output = json.dumps(report, indent=2, ensure_ascii=True)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

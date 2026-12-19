@@ -93,7 +93,9 @@ class QuotaPolicyTests(unittest.TestCase):
                 q.refresh_for_dispatch(self.store,self.cfg,"Codex",{"Codex":cx.executor_quota(self.root)})
             self.assertEqual(fetch.call_count,1)
 
-    def test_preserves_capability_and_gate(self):
+    @patch("tribody.providers.codex_binary", return_value="codex")
+    @patch("tribody.providers.agy_path", return_value="agy")
+    def test_preserves_capability_and_gate(self, agy_cli, codex_cli):
         for provider in ("Codex","Gemini"):
             for pct in (4,5,14,15,25,30,65):
                 data={provider:{"remaining_pct":pct,"synced_at":utc_now()}}
@@ -101,10 +103,16 @@ class QuotaPolicyTests(unittest.TestCase):
                 self.assertEqual(pick["effort"],"high" if provider=="Codex" else "xhigh")
                 self.assertEqual(pick["allowed"],pct>=5)
                 self.assertTrue(plan(self.cfg,data,[],"hard",provider,"expert",confirm=True)["allowed"])
+        agy_cli.return_value = codex_cli.return_value = None
+        for provider in ("Codex", "Gemini"):
+            pick = plan(self.cfg, {provider: {}}, [], "hard", provider, "expert", confirm=True)
+            self.assertTrue(pick["unavailable"])
+            self.assertFalse(pick["allowed"])
 
-    def test_five_distinct_samples_and_pending_work(self):
+    @patch("tribody.providers.codex_binary", return_value="codex")
+    def test_five_distinct_samples_and_pending_work(self, codex_cli):
         data={"Codex":{"remaining_pct":11,"window_label":"5h","synced_at":iso(self.now-400),"cache_state":"estimate"}}
-        base=dict(window="5h",phase="after",complexity="simple",model="gpt-6.2-sol",effort="low",
+        base=dict(window="5h",phase="after",complexity="simple",model="gpt-6.2-sol",effort="medium",
                   provider="Codex",cost_pct=4,result="done_unverified",attribution="isolated")
         rows=[dict(base,run_id=str(i)) for i in range(5)]
         pending=dict(base,phase="before",estimate_pct=4,at=utc_now(),run_id="x")
@@ -113,4 +121,5 @@ class QuotaPolicyTests(unittest.TestCase):
         self.assertIsNone(choice(rows[:4]+[rows[0]])["estimate_pct"]["5h"])
         self.assertEqual(choice(rows)["estimate_pct"]["5h"],4)
         self.assertEqual(choice(rows+[pending,pending])["projected_pct"],3)
+        self.assertTrue(choice(rows)["allowed"])
         self.assertFalse(choice(rows+[pending])["allowed"])

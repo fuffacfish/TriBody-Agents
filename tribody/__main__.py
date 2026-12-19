@@ -11,16 +11,17 @@ from pathlib import Path
 
 from .collectors import collect_local_sessions_metadata
 from .config import (
-    DEFAULT_CONFIG, EXECUTOR_PROFILES, ROLE_IDS, _configure_console_utf8, ensure_initialized,
+    EXECUTOR_PROFILES, ROLE_IDS, _configure_console_utf8, ensure_initialized,
     load_config, resolve_data_dir, update_config,
 )
 from .lane import DEFAULT_LANE, LANES, LANE_POLICY, quick_ratio_stats, record_quick_check, run_quick_check
 from .probe import probe_environment, recommend_executor_profile
 from .executor import dispatch_to_executor, extract_token_company, extract_tokens_used
+from .preflight import Requirements, denied, private_path, read_brief
 from .routing import evaluate_routing, reserve_advisor_gate
 from .server import run_server
 from .store import COMPANY_IDS, TriBodyStore, classify_company
-from . import memory
+from . import advisor, handover, memory, projects, startup
 from .verify import create_receipt, verify_receipt
 
 
@@ -32,10 +33,8 @@ def _configure(args: argparse.Namespace) -> int:
         return 2
 
     profile = decision["executor_profile"]
-    models = {role: settings["model"] for role, settings in DEFAULT_CONFIG["roles"].items()}
-    models["executor"] = EXECUTOR_PROFILES[profile]["model"]
     patch = {
-        "roles": {role: {"model": model} for role, model in models.items()},
+        "roles": {"executor": {"model": EXECUTOR_PROFILES[profile]["model"]}},
         "routing": {"executor_profile": profile},
         "workflow_profile": {
             "subscriptions": {"codex": args.codex_tier, "gemini": args.gemini_tier},
@@ -45,16 +44,17 @@ def _configure(args: argparse.Namespace) -> int:
     if args.enable_antigravity:
         patch["collectors"] = {"antigravity": {"enabled": True}}
     try:
-        update_config(resolve_data_dir(args.data_dir), patch, strict=True)
+        merged = update_config(resolve_data_dir(args.data_dir), patch, strict=True)
+        models = {role: merged["roles"][role]["model"] for role in ROLE_IDS}
     except (OSError, ValueError):
         error = "Cannot read or update config.json. Check permissions and JSON format."
         print(json.dumps({"ok": False, "error": error}) if args.json else error)
         return 1
 
     tips = [
-        "With the rules installed, give Gemini 4 Neon complex tasks in Antigravity for automatic TriBody routing.",
-        "Ask Neo explicitly: Use TriBody multi-agent collaboration.",
-        "Name the stage for Claude Opus review upfront or use --priority critical.",
+        "Check the selected Hub and executor mode with python -m tribody status --json.",
+        "Prepare with --prepare-plan and task, version, client. Run with --plan-id and --expect-provider.",
+        "Consult Claude only with explicit user authorization and record the event.",
     ]
     if args.json:
         print(json.dumps({"ok": True, **decision, "models": models, "tips": tips}))
@@ -89,12 +89,33 @@ def _backfill_tokens(store: TriBodyStore) -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> int:
     _configure_console_utf8()
+    try:
+        return _main(argv)
+    except (KeyError, ValueError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+
+
+def _register_backup(sub):
+    parser = sub.add_parser("backup", help="Local state snapshots (JSON)")
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("status", "list", "create", "verify", "restore"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--json", action="store_true")
+        if action in ("verify", "restore"):
+            cmd.add_argument("snapshot", nargs="?", default="latest")
+        if action == "restore":
+            cmd.add_argument("--to", required=True)
+
+
+def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(
         prog="tribody",
         description="TriBody Agents: Three-body multi-agent orchestration cockpit & 3D orbital telemetry CLI.",
     )
     parser.add_argument("--data-dir", default=None, help="Workspace data directory (default: $TRIBODY_HOME or ./data)")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    _register_backup(sub)
 
     p_tokens = sub.add_parser("tokens", help="Record measured token usage")
     token_sub = p_tokens.add_subparsers(dest="token_cmd", required=True)
@@ -138,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     p_status.add_argument("--hook", action="store_true", help="Output SessionStart hook JSON")
     p_status.add_argument("--json", action="store_true", help="Output structured JSON")
 
-    p_quick = sub.add_parser("quick-check", help="Enforce the L0 quick-lane limits against Git changes")
+    p_quick = sub.add_parser("quick-check", help="Enforce quick-fix limits against Git changes")
     p_quick.add_argument("--workspace", type=Path, default=Path.cwd())
     p_quick.add_argument("--tests", nargs="+", action="extend", default=[], metavar="CMD",
                          help="Record the smoke or regression checks already run")
@@ -146,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     p_quick.add_argument("--record", action="store_true", help="Append a passing check to the local ledger")
     p_quick.add_argument("--git-bin", help="Override the Git executable")
 
-    p_lane = sub.add_parser("lane", help="Show or change the work lane, or install the L2 hook")
+    p_lane = sub.add_parser("lane", help="Show or change the work lane, or install the release check hook")
     lane_sub = p_lane.add_subparsers(dest="lane_cmd")
     lane_sub.add_parser("show")
     lane_sub.add_parser("set").add_argument("lane", choices=LANES)
@@ -160,8 +181,14 @@ def main(argv: list[str] | None = None) -> int:
     p_quota.add_argument("--resets-at", default=None, help="ISO-8601 reset timestamp (optional)")
     p_quota.add_argument("--source", default="cli")
 
-    p_task = sub.add_parser("task", help="Create or update tasks")
+    from . import workflow
+    workflow.register(sub)
+    p_task = sub.add_parser("task", help="Create, update, archive or recover tasks")
     task_sub = p_task.add_subparsers(dest="task_cmd", required=True)
+    progress = task_sub.add_parser("progress")
+    progress.add_argument("--task-id", required=True)
+    progress.add_argument("--elapsed-seconds", required=True, type=float)
+    progress.add_argument("--remaining", required=True, type=int)
     pt_new = task_sub.add_parser("create")
     pt_new.add_argument("title")
     pt_new.add_argument("--owner", choices=("hub", "executor", "advisor"), default="hub")
@@ -170,23 +197,61 @@ def main(argv: list[str] | None = None) -> int:
     pt_new.add_argument("--stage", choices=("intake", "plan", "execute", "review", "done"), default="execute")
     pt_new.add_argument("--progress", type=int, default=None)
     pt_new.add_argument("--notes", default="")
+    recover = task_sub.add_parser("recover")
+    recover.add_argument("task_id")
+    recover.add_argument("--expected-version", type=int, required=True)
+    recover.add_argument("--run-id", required=True)
+    recover.add_argument("--reason", required=True)
+    recover.add_argument("--confirm-stopped", action="store_true", required=True)
+    archive = task_sub.add_parser("archive")
+    archive.add_argument("task_id")
+    archive.add_argument("--client", choices=handover.HUB_PROVIDERS, required=True)
+    archive.add_argument("--expected-version", type=int, required=True)
+    archive.add_argument("--successor", required=True)
+    archive.add_argument("--reason", required=True)
+
     pt_upd = task_sub.add_parser("update")
     pt_upd.add_argument("task_id")
+    pt_upd.add_argument("--expected-version", type=int)
     pt_upd.add_argument("--status", choices=("in_progress", "review", "done", "blocked"), default=None)
     pt_upd.add_argument("--stage", choices=("intake", "plan", "execute", "review", "done"), default=None)
     pt_upd.add_argument("--progress", type=int, default=None)
     pt_upd.add_argument("--owner", choices=("hub", "executor", "advisor"), default=None)
     pt_upd.add_argument("--notes", default=None)
 
+    show = sub.add_parser("review-show")
+    show.add_argument("task_id")
+    show.add_argument("--attempt-id", help="Inspect an earlier review attempt within this run")
+    show.add_argument("--run-id", help="Original execution run (defaults to current)")
     p_disp = sub.add_parser("dispatch", help="Log a directed handoff or dispatch a real Executor command")
     p_disp.add_argument("--from", dest="source", choices=("hub", "executor", "advisor"), default="hub")
     p_disp.add_argument("--to", dest="target", choices=("hub", "executor", "advisor"), default="executor")
     p_disp.add_argument("--kind", choices=("dispatch", "receipt", "consult"), default="dispatch")
     p_disp.add_argument("--status", default="active")
     p_disp.add_argument("--task-id", default=None)
+    p_disp.add_argument("--auto-rework", action="store_true", help="仅用于上一次已交付结果需要技术修正时，未交付的重试请省略")
+    p_disp.add_argument("--issue", help="Stable correction issue ID")
+    p_disp.add_argument("--creative", help="Reason for a new creative iteration")
+    preview = task_sub.add_parser("preview")
+    preview.add_argument("title")
+    preview.add_argument("--project", default="default")
+    for target in (preview, pt_new, p_disp):
+        target.add_argument("--blind-review", action="store_true", help="Require an independent blind review")
+        target.add_argument("--acceptance-level", choices=("auto", "L0", "L1", "L2", "L3"), default="auto")
+        target.add_argument("--budget-minutes", type=int, choices=range(1, 61), metavar="1-60")
+        target.add_argument("--delivery-type")
+    pref = task_sub.add_parser("preference")
+    pref.add_argument("action", choices=("get", "set", "clear"))
+    scope = pref.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--project")
+    scope.add_argument("--delivery-type")
+    pref.add_argument("--level", choices=("L0", "L1", "L2", "L3"))
+    p_disp.add_argument("--expected-version", type=int)
     p_disp.add_argument("--exec", dest="exec_name", default=None, help="Executor: configured, codex, gemini, deepseek or auto. Dry-run unless --run is set.")
     p_disp.add_argument("--run", action="store_true", help="Actually spawn the configured executor (otherwise prints dry-run command)")
-    p_disp.add_argument("--expect-provider", choices=("Gemini", "Codex", "DeepSeek"), help="Stop if the previewed provider changed")
+    p_disp.add_argument("--prepare-plan", action="store_true")
+    p_disp.add_argument("--plan-id")
+    p_disp.add_argument("--expect-provider", help="Stop if the previewed provider changed")
     p_disp.add_argument("--complexity", choices=("simple", "normal", "complex", "expert"))
     p_disp.add_argument("--model", default=None, help="Override the Codex model")
     p_disp.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), help="Override model reasoning effort")
@@ -194,6 +259,15 @@ def main(argv: list[str] | None = None) -> int:
     p_disp.add_argument("--wait", action="store_true", help="Wait for executor completion and collect logs/receipt")
     p_disp.add_argument("--timeout", type=int, default=None, help="Execution timeout in seconds")
     p_disp.add_argument("--workspace", default=".", help="Working directory for --exec")
+    p_disp.add_argument("--require-tool", action="append", help="Required PATH command name (repeatable)")
+    p_disp.add_argument("--read-path", action="append", help="Required workspace input (repeatable)")
+    p_disp.add_argument("--write-path", action="append", help="Required workspace output (repeatable)")
+    p_disp.add_argument("--operation", action="append", help="Requested operation, never an authorization (repeatable)")
+    p_disp.add_argument("--high-risk", action="store_true", help="Require one blind review followed by one comparison in a fresh session")
+    p_disp.add_argument("--review-phase", choices=("blind", "compare"))
+    p_disp.add_argument("--review-file", action="append")
+    p_disp.add_argument("--review-evidence")
+    p_disp.add_argument("--role", choices=("executor", "reviewer"), help="Requested execution role")
     p_disp.add_argument("--prompt-file", default=None, help="Read task brief from file instead of positional summary")
     p_disp.add_argument("--verify-cmd", action="append", default=[], help="Allowlisted verification command to run after --exec --run --wait")
     p_disp.add_argument("summary", nargs="?", default="")
@@ -223,16 +297,50 @@ def main(argv: list[str] | None = None) -> int:
     pv_mk = ver_sub.add_parser("create")
     pv_mk.add_argument("--workspace", required=True)
     pv_mk.add_argument("--task-id", required=True)
+    pv_mk.add_argument("--expected-version", type=int)
     pv_mk.add_argument("--out", required=True)
     pv_mk.add_argument("--command", action="append", default=[])
     pv_mk.add_argument("--summary", default="")
+    pv_mk.add_argument("--evidence", help="UTF-8 JSON with items keyed by required check, each with status and evidence")
+    pv_mk.add_argument("--delivery")
+    pv_mk.add_argument("--standalone", action="store_true", help="Create an unbound receipt that cannot close a task")
+    for command in (p_disp, pv_mk):
+        command.add_argument("--snapshot-dependency", action="append", metavar="PATH",
+                             help="Hash this project with the system workspace (repeatable, grants no access). "
+                                  "Declare before execution or on a standalone receipt. Bound runs inherit their scope.")
+    pv_mk.add_argument("--user-authorized-waiver", action="store_true")
+    for verb in ("history", "deliver"):
+        pv = ver_sub.add_parser(verb)
+        pv.add_argument("--task-id", required=True)
+        if verb == "deliver":
+            pv.add_argument("--client", choices=handover.HUB_PROVIDERS)
+            pv.add_argument("--expected-version", type=int, required=True)
+            pv.add_argument("--file", action="append", required=True)
+            pv.add_argument("--dependency", action="append", default=[])
     pv_ck = ver_sub.add_parser("check")
     pv_ck.add_argument("receipt_path")
+    pv_ck.add_argument("--expected-version", type=int)
 
     memory.register(sub)
+    projects.register(sub)
+    advisor.register(sub)
+    startup.register(sub)
+    handover.register(sub)
+    for command in (pt_upd, recover, p_disp, pv_mk, pv_ck):
+        command.add_argument("--client", choices=handover.HUB_PROVIDERS)
     args = parser.parse_args(argv)
+    if args.cmd == "backup":
+        try:
+            from .backup import run as run_backup
+        except Exception:
+            print(json.dumps({"ok": False, "error": "backup_unavailable"}))
+            return 1
+        return run_backup(args)
+    if args.cmd in ("startup", "handover"):
+        module = startup if args.cmd == "startup" else handover
+        return module.command(TriBodyStore(resolve_data_dir(args.data_dir, create=False), initialize=False), args)
     if args.cmd == "probe":
-        result = probe_environment()
+        result = probe_environment(load_config(resolve_data_dir(args.data_dir, create=False)))
         if args.json:
             print(json.dumps(result))
         else:
@@ -258,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.lane_cmd == "install-hook":
                 from scripts.pre_push_check import install_hook
-                print(f"Installed L2 pre-push hook: {install_hook(args.workspace)}")
+                print(f"Installed pre-push hook for release checks: {install_hook(args.workspace)}")
             else:
                 lane_dir = resolve_data_dir(args.data_dir)
                 config = (update_config(lane_dir, {"lane": args.lane}, strict=True)
@@ -269,9 +377,17 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    data_dir = resolve_data_dir(args.data_dir)
-    if args.cmd == "memory":
-        return memory.command(TriBodyStore(data_dir, initialize=False), args)
+    if args.cmd in ("project", "memory", "advisor"):
+        module = {"project": projects, "memory": memory, "advisor": advisor}[args.cmd]
+        return module.command(TriBodyStore(resolve_data_dir(args.data_dir, create=False), initialize=False), args)
+    declared = args.cmd == "dispatch" and any(
+        (args.require_tool, args.read_path, args.write_path, args.operation, args.role, args.high_risk, args.blind_review, args.issue is not None, args.creative is not None, args.review_phase,
+         args.review_file, args.review_evidence, args.snapshot_dependency))
+    defer_init = args.cmd in ("review-show", "workflow") or declared or (args.cmd == "dispatch" and (args.exec_name or args.run or args.prepare_plan or args.plan_id is not None))
+    if args.cmd == "task" and (args.task_cmd in ("preview", "progress", "recover", "archive") or
+                               (args.task_cmd == "preference" and args.action == "get")):
+        defer_init = True
+    data_dir = resolve_data_dir(args.data_dir, create=not defer_init)
 
     if args.cmd == "init":
         cfg_path = ensure_initialized(data_dir)
@@ -279,7 +395,20 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": True, "data_dir": str(data_dir), "config": str(cfg_path)}, ensure_ascii=False))
         return 0
 
-    store = TriBodyStore(data_dir, initialize=not (args.cmd == "dispatch" and args.exec_name and not args.run))
+    store = TriBodyStore(data_dir, initialize=not defer_init)
+
+    if args.cmd == "workflow":
+        return workflow.cli(store, args)
+
+    if args.cmd == "review-show":
+        from . import review
+        try:
+            row, = [t for t in store.get_tasks() if t["task_id"] == args.task_id]
+            result = review.show(store, row, args.run_id, args.attempt_id)
+        except (KeyError, ValueError, OSError, TypeError, RuntimeError):
+            result = denied("review_unavailable")
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get("ok", True) else 1
 
     if args.cmd == "tokens":
         try:
@@ -323,11 +452,8 @@ def main(argv: list[str] | None = None) -> int:
             priority=args.priority,
             project=args.project,
         )
-        if config.get("hub_switch"):
-            from .providers import describe
-            describe(store, config, quotas, routing)
-        else:
-            routing["dispatch_policy"]["hub_instruction"] += LANE_POLICY["instruction_zh"]
+        from .providers import describe
+        describe(store, config, quotas, routing)
         routing.update(
             executor_mode=config.get("executor_mode", "Codex"),
             lane=config.get("lane", DEFAULT_LANE),
@@ -356,9 +482,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "task":
-        if args.task_cmd == "create":
+        from . import acceptance
+        if args.task_cmd == "progress":
+            try:
+                row, = [t for t in store.get_tasks() if t["task_id"] == args.task_id]
+                out = {"task_id": args.task_id, "progress": acceptance.progress(
+                    row["acceptance_plan"], args.elapsed_seconds, args.remaining)}
+            except (ValueError, KeyError):
+                print(json.dumps({"error": "invalid task, acceptance plan or progress input"}))
+                return 1
+        elif args.task_cmd == "preference":
+            out = {"level": acceptance.preference(store, project=args.project, delivery=args.delivery_type,
+                                                   action=args.action, level=args.level)}
+        elif args.task_cmd == "preview":
+            out = acceptance.plan(store, args.title, args.project, blind_review=args.blind_review, acceptance_level=args.acceptance_level,
+                                  budget_minutes=args.budget_minutes, delivery_type=args.delivery_type)
+        elif args.task_cmd == "create":
             out = store.create_task(
-                title=args.title,
+                title=args.title, blind_review=args.blind_review,
+                acceptance_level=args.acceptance_level, budget_minutes=args.budget_minutes,
+                delivery_type=args.delivery_type,
                 owner=args.owner,
                 project=args.project,
                 track=args.track,
@@ -366,40 +509,106 @@ def main(argv: list[str] | None = None) -> int:
                 progress=args.progress,
                 notes=args.notes,
             )
+        elif args.task_cmd == "archive":
+            out = store.archive_task(args.task_id, client=args.client, expected_version=args.expected_version,
+                                     successor=args.successor, reason=args.reason)
+            out = {key: out[key] for key in ("task_id", "version", "status", "archive")}
+        elif args.task_cmd == "recover":
+            try:
+                out = store.recover_run(args.task_id, args.expected_version, args.run_id, args.reason,
+                                        confirmed_stopped=args.confirm_stopped, client=args.client)
+            except OSError:
+                from . import review
+                out = review.recovery_required(args.task_id, args.run_id, args.expected_version)
+            if out.get("ok") is False:
+                print(json.dumps(out, ensure_ascii=False))
+                return 1
         else:
             out = store.update_task(
                 args.task_id,
+                client=args.client,
+                expected_version=args.expected_version,
                 status=args.status,
                 stage=args.stage,
                 progress=args.progress,
                 owner=args.owner,
                 notes=args.notes,
             )
+        if "handover" in out:
+            out["controller"] = handover.controller(out)
+            out.pop("handover")
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     if args.cmd == "dispatch":
-        prompt_text = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else args.summary
+        if (args.run or args.prepare_plan or args.plan_id is not None) and (
+                not args.exec_name or not args.client or (bool(args.task_id) != (args.expected_version is not None))
+                or args.target != "executor" or (args.run and (not args.plan_id or not args.expect_provider))
+                or (args.prepare_plan and args.run) or (not args.run and args.plan_id is not None)):
+            print(json.dumps(denied("plan_context_required")))
+            return 1
+        requirements = None
+        if declared:
+            if not args.exec_name:
+                print(json.dumps(denied("executor_required"), ensure_ascii=False))
+                return 1
+            requirements = Requirements(tuple(args.require_tool or ()), tuple(args.read_path or ()),
+                                        tuple(args.write_path or ()), tuple(args.operation or ()),
+                                        args.role or "executor")
         if args.exec_name:
-            out = dispatch_to_executor(
-                store=store,
-                executor_name=args.exec_name,
-                prompt=prompt_text,
-                workspace=Path(args.workspace),
-                execute=args.run,
-                wait=bool(args.wait or args.verify_cmd),
-                timeout=args.timeout,
-                task_id=args.task_id,
-                verify_commands=args.verify_cmd or None,
-                complexity=args.complexity,
-                model=args.model,
-                effort=args.effort,
-                confirm_low_quota=args.confirm_low_quota,
-                expect_provider=args.expect_provider,
-            )
+            try:
+                if private_path(Path(args.workspace).resolve(), data_dir):
+                    print(json.dumps(denied("path_denied"), ensure_ascii=False))
+                    return 1
+            except (OSError, ValueError, RuntimeError):
+                print(json.dumps(denied("invalid_workspace"), ensure_ascii=False))
+                return 1
+            try:
+                prompt_text = read_brief(Path(args.prompt_file), data_dir) if args.prompt_file else args.summary
+            except (OSError, ValueError, RuntimeError):
+                print(json.dumps(denied("brief_unavailable"), ensure_ascii=False))
+                return 1
+            try:
+                out = dispatch_to_executor(
+                    store=store,
+                    client=args.client,
+                    executor_name=args.exec_name,
+                    blind_review=args.blind_review, issue=args.issue, creative=args.creative,
+                    high_risk=args.high_risk, review_phase=args.review_phase,
+                    review_files=args.review_file, review_evidence=args.review_evidence,
+                    requirements=requirements,
+                    prompt=prompt_text,
+                    acceptance_level=args.acceptance_level, budget_minutes=args.budget_minutes,
+                    delivery_type=args.delivery_type, auto_rework=args.auto_rework,
+                    workspace=Path(args.workspace),
+                    execute=args.run, prepare_plan=args.prepare_plan, plan_id=args.plan_id,
+                    wait=bool(args.wait or args.verify_cmd),
+                    timeout=args.timeout,
+                    task_id=args.task_id,
+                    verify_commands=args.verify_cmd or None,
+                    snapshot_dependencies=args.snapshot_dependency,
+                    complexity=args.complexity,
+                    model=args.model,
+                    effort=args.effort,
+                    confirm_low_quota=args.confirm_low_quota,
+                    expect_provider=args.expect_provider,
+                    expected_version=args.expected_version,
+                )
+            except (KeyError, ValueError, OSError, TypeError, AttributeError):
+                if not (args.prepare_plan or args.run):
+                    raise
+                out = denied("dispatch_unavailable")
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0 if out.get("ok") else 1
+        if args.acceptance_level != "auto" or args.budget_minutes is not None or args.delivery_type is not None:
+            print(json.dumps(denied("acceptance_create_only", error="验收等级、预算和交付类型仅在建单时指定"), ensure_ascii=False))
+            return 1
+        if args.auto_rework:
+            print(json.dumps(denied("executor_required")))
+            return 1
+        prompt_text = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else args.summary
         out = store.record_dispatch(
+            client=args.client, expected_version=args.expected_version,
             source=args.source,
             target=args.target,
             summary=prompt_text,
@@ -448,19 +657,28 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if out.get("allowed") else 2
 
     if args.cmd == "verify":
+        if args.ver_cmd in ("history", "deliver"):
+            from . import validation
+            out = (validation.history(store, args.task_id) if args.ver_cmd == "history" else
+                   validation.deliver(store, args.task_id, args.expected_version, args.file, args.dependency, args.client))
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
         if args.ver_cmd == "create":
             out = create_receipt(
                 workspace=Path(args.workspace),
                 task_id=args.task_id,
                 commands=args.command,
-                summary=args.summary,
-                output_path=Path(args.out),
+                standalone=args.standalone, snapshot_dependencies=args.snapshot_dependency,
+                summary=args.summary, delivery=args.delivery, authorize=args.user_authorized_waiver,
+                evidence=json.loads(Path(args.evidence).read_text(encoding="utf-8")) if args.evidence else None,
+                output_path=Path(args.out), store=store, expected_version=args.expected_version, client=args.client,
             )
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
-        out = verify_receipt(Path(args.receipt_path))
+        out = verify_receipt(Path(args.receipt_path), store=store, expected_version=args.expected_version,
+                             client=args.client)
         print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0 if out.get("verdict") == "PASS" else 1
+        return 0 if out.get("verdict") == "PASS" and out.get("applicability") != "STALE" else 1
 
     return 1
 
