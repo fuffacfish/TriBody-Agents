@@ -4,14 +4,115 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sqlite3
 import time
 import threading
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from .config import _replace_with_retry
 from .store import TriBodyStore
+
+
+_HUB_EVENT = re.compile(
+    rb'^[ \t]*\{[ \t]*"timestamp"[ \t]*:[ \t]*"[0-9T:.Z+-]+"[ \t]*,[ \t]*'
+    rb'(?:"ordinal"[ \t]*:[ \t]*[0-9]+[ \t]*,[ \t]*)?'
+    rb'"type"[ \t]*:[ \t]*"event_msg"[ \t]*,[ \t]*"payload"[ \t]*:[ \t]*'
+    rb'\{[ \t]*"type"[ \t]*:[ \t]*"(task_started|(?:task|turn)_'
+    rb'(?:complete|completed|aborted|cancelled|canceled|interrupted|failed|error)|error|shutdown_complete)"'
+    rb'[ \t]*[,}]')
+
+
+def _hub_rollout_active(sessions: Path, raw: str) -> bool:
+    if not isinstance(raw, str):
+        return False
+    path = Path(raw.replace("\\", "/").removeprefix("//?/"))
+    if (not path.is_absolute() or path.suffix.lower() != ".jsonl"
+            or ".." in path.parts or not path.is_relative_to(sessions)):
+        return False
+    # Reject links (including junctions) before following any path component.
+    current = sessions.parent
+    for part in path.relative_to(current).parts:
+        if ":" in part:
+            return False
+        current /= part
+        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+            return False
+    if not path.resolve(strict=True).is_relative_to(sessions) or not path.is_file():
+        return False
+
+    with path.open("rb") as stream:
+        end = stream.seek(0, os.SEEK_END)
+        floor = max(0, end - 16 * 1024 * 1024)
+        carry = b""
+        suffix = b""
+        while end > floor:
+            start = max(floor, end - 65536)
+            stream.seek(start)
+            block = stream.read(end - start)
+            if len(block) != end - start:
+                return False
+            # Keep only the header and closing-brace check across block boundaries.
+            rows = block.split(b"\n")
+            for i in range(len(rows) - 1, -1, -1):
+                row = rows[i]
+                suffix = (row[-128:] + suffix)[-128:]
+                header = (row[:512] + carry)[:512]
+                if i == 0 and start:
+                    carry = header
+                    break
+                event = _HUB_EVENT.match(header)
+                if event:
+                    return event[1] == b"task_started" and re.search(rb'}\s*}\s*$', suffix) is not None
+                carry = b""
+                suffix = b""
+            end = start
+    return False
+
+
+def codex_hub_count(store: TriBodyStore, config: dict[str, Any]) -> int | None:
+    """Read only a short-lived aggregate for the live desktop Hub."""
+    collectors = config.get("collectors")
+    option = collectors.get("codex_hub") if isinstance(collectors, dict) else None
+    if (config["roles"]["hub"]["provider"] != "Codex"
+            or not isinstance(option, dict) or option.get("enabled") is not True):
+        return None
+    try:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").absolute()
+        home = Path(home.as_posix().removeprefix("//?/"))
+        if home.as_posix().startswith("//") or not home.is_absolute():
+            return None
+        uri = (home.absolute() / "state_5.sqlite").as_uri() + "?mode=ro"
+        root = str(store.data_dir.parent.absolute()).replace("\\", "/").removeprefix("//?/").rstrip("/")
+        projects = root + "/projects/"
+        now = int(time.time())
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+            candidates = db.execute("""
+                WITH recent AS (
+                    SELECT replace(cwd, char(92), '/') AS path, rollout_path FROM threads
+                    WHERE source = ? AND originator = ? AND thread_source = ?
+                      AND archived = ? AND updated_at BETWEEN ? AND ?
+                ), normalized AS (
+                    SELECT rtrim(CASE WHEN substr(path,1,4) = '//?/' THEN substr(path,5)
+                                      ELSE path END, '/') AS dir, rollout_path FROM recent
+                )
+                SELECT rollout_path FROM normalized
+                WHERE dir = ? COLLATE NOCASE OR
+                      (substr(dir,1,?) = ? COLLATE NOCASE AND instr(dir || '/', '/../') = 0)
+            """, ("vscode", "Codex Desktop", "user", 0, now - 300, now,
+                  root, len(projects), projects)).fetchall()
+        count = 0
+        for (raw,) in candidates:
+            try:
+                count += _hub_rollout_active(home / "sessions", raw)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        return count
+    except (sqlite3.Error, OSError, ValueError, RuntimeError):
+        return None
 
 
 class InboxCollector:

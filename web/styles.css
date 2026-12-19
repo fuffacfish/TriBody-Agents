@@ -945,6 +945,12 @@ body.widget-mode { padding: 12px; min-height: 100svh; }
 #superBody .memoryRequest { user-select:all; }
 #superBody .memoryMeta { display:block; white-space:pre-wrap; font-size:12px; }
 #superBody [data-memory-id] > strong { color:var(--ink-1); }
+#superBody .prefName { white-space:pre-wrap; color:var(--ink-1); }
+#superBody .prefWarning, .prefEditor [role=alert] { color:var(--warn); }
+.prefEditor { padding:12px; margin:8px 0; background:var(--surface-2); border-radius:var(--radius-s); }
+.prefEditor label { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; margin-bottom:8px; }
+.prefEditor input { box-sizing:border-box; min-width:0; width:100%; font:inherit; }
+#superBody .prefEditor button[type=submit] { border-color:var(--node-color,#399eac); color:var(--ink-1); }
 #superBody [data-memory-id]:not([data-status=active]) > strong { border-inline-start:3px solid var(--warn); padding-inline-start:7px; }
 #memorySearch, #memoryFilter { min-width:0; max-width:100%; }
 #superBody summary { cursor:pointer; color:var(--ink-1); }

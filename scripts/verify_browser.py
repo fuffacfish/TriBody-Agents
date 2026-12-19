@@ -127,9 +127,17 @@ def _check_task_views(page, base):
         dict(task_id=f"T-VIEW{i:02}", title=f"Fixture {i}", owner="hub", project="alpha",
              stage="done" if i else "execute", status="done" if i else "blocked",
              created_at="2026-01-01T00:00:00Z", updated_at=f"2026-01-{i + 1:02}T00:00:00Z",
-             notes=notes if i else "", events=[])
+             notes=notes if i else "Blocked fixture", events=[])
         for i in range(24)
     ]
+    snapshot["tasks"][-1].update(
+        receipt_verified=True,
+        workflow=dict(
+            result=dict(entry="<b>Output</b>", how="Try it", verified="Checked locally"),
+            issues={"default": 1}),
+        acceptance_plan=dict(
+            level="L1", goal="Working core features", reason="Routine functional check",
+            required_checks=["Run main features"], budget_seconds=0, auto_rework_limit=0))
     page.route("**/api/state*", lambda route: route.fulfill(json=snapshot))
     page.goto(base + "/?lang=en")
     page.wait_for_selector("#taskRows .task-row")
@@ -137,6 +145,19 @@ def _check_task_views(page, base):
     assert page.locator("#taskRows .task-description").inner_text()
     assert page.locator("#recentRows article").evaluate_all(
         "rows => rows.map(r => r.dataset.taskId)") == ["T-VIEW23", "T-VIEW22", "T-VIEW21"]
+    card = page.locator('#recentRows [data-task-id="T-VIEW23"]')
+    visible = card.inner_text()
+    assert all(x in visible for x in ("<b>Output</b>", "Try it", "Acceptance passed"))
+    assert all(x not in visible for x in ("T-VIEW23", "alpha", "Checked locally", "Stage notes"))
+    card.locator("[data-inspect-task]").click()
+    assert page.locator("#taskDetailDialog button.superLevel").is_visible()
+    assert page.locator("#detailHeading:focus").count() == 1
+    assert not page.locator("#superTip").is_visible()
+    detail = page.inner_text("#taskDetailBody")
+    assert all(x in detail for x in ("alpha", "Checked locally", "General issue"))
+    assert "Undecided" not in detail
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#taskDetailDialog:not([open])", state="attached")
     page.click("#recentDone summary")
     page.click("#taskHistory")
     page.click("#taskNext")
@@ -167,7 +188,7 @@ def _check_handover(page, app, base):
     task = app.store.create_task("Handover fixture", project="alpha", stage="execute")
     ident = task["task_id"]
     page.goto(base + "/?lang=zh")
-    row = page.locator(".task-row").filter(has_text=ident)
+    row = page.locator(f'.task-row[data-task-id="{ident}"]')
     review = row.locator('[data-next="review"]')
     review.wait_for()
     before = []

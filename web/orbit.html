@@ -110,7 +110,7 @@
           const next = await res.json();
           if (current !== pollNumber) return;
           latest = next;
-          scene.update(latest.orbit);
+          scene.update(latest.orbit, latest);
           renderSide();
         } catch {
           if (current !== pollNumber) return;

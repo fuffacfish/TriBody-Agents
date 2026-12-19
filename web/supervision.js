@@ -104,6 +104,7 @@
   let titles = new Map();
   new MutationObserver(preview).observe($('newTaskDialog'),{attributes:true,attributeFilter:['open']});
   const names = () => ({
+    preferences:tr('个人偏好','Personal preferences'),
     memory:tr('项目记忆','Project memory'), permissions:tr('权限审批','Permissions'),
     center:tr('验收中心','Acceptance'), handover:tr('主控交接','Handover'), receipt:tr('验收回执','Receipt')
   });
@@ -117,7 +118,7 @@
     hide();
     $('superClose').ariaLabel = tr('关闭','Close');
     $('superTools').replaceChildren();
-    for (const k of ['memory','permissions','center','handover']) button($('superTools'),names()[k],()=>openView(k)).dataset.view=k;
+    for (const k of ['memory','preferences','permissions','center','handover']) button($('superTools'),names()[k],()=>openView(k)).dataset.view=k;
     const old = fields();
     $('superFields').innerHTML = '<label>'+tr('验收等级','Level')+'<select name="acceptance_level"><option value="auto">'+tr('自动','Auto')+'</option>'+['L0','L1','L2','L3'].map(l=>'<option value="'+l+'">'+levelName(l)+'</option>').join('')+'</select></label>'+
       '<label>'+tr('软预算（分钟）','Soft budget (min)')+'<input name="budget_minutes" type="number" min="1" max="60" placeholder="1–60"></label>'+
@@ -394,6 +395,89 @@
     render();
   }
   const filters = {};
+  async function preferenceRequest(params) {
+    if (!live || !drawer.open) throw Error();
+    const res = await fetch('/api/preferences',{method:'POST',mode:'same-origin',redirect:'error',
+      headers:{'Content-Type':'application/json','X-TriBody-Local':'1'},
+      body:JSON.stringify({...params,demo:false})});
+    if (!res.ok) throw Object.assign(new Error(),{httpStatus:res.status});
+    return res.json();
+  }
+  function renderPreferences(data,current,nav) {
+    const create = button(nav,tr('新增偏好','Add preference'),()=>edit(create,'add'));
+    add(body,data.bytes+tr(' 字节 · 仅主控启动时预览前 1200 字节',' bytes · Hub startup previews the first 1200 bytes'));
+    if (data.bytes>1200) add(body,tr('已超出预览范围。此处仍可查看和保存全部内容。',
+      'Preview limit exceeded. You can still view and save everything here.'),'strong').className='prefWarning';
+    if (!data.rows.length) add(body,tr('暂无可编辑条目','No editable entries yet'));
+    for (const item of data.rows) {
+      const card = add(body,'','section');
+      add(card,item.name,'strong').className='prefName';
+      add(card,item.text).className='memoryText';
+      const actions = row(card);
+      const change = button(actions,tr('修改','Edit'),()=>edit(change,'edit',item));
+      const remove = button(actions,tr('删除','Delete'),()=>edit(remove,'delete',item));
+    }
+    const raw = add(body,'','details');
+    add(raw,tr('完整原文（只读）','Full Markdown (read only)'),'summary');
+    add(raw,data.source).className='memoryText';
+
+    function edit(trigger,action,item) {
+      const controls = body.querySelectorAll('button');
+      controls.forEach(b=>b.disabled=true);
+      const panel = document.createElement('form');
+      panel.className='prefEditor';
+      panel.autocomplete='off';
+      trigger.parentElement.after(panel);
+      const deleting = action==='delete';
+      function field(label,value='') {
+        const input = add(add(panel,label,'label'),'','input');
+        input.required=true;
+        input.spellcheck=false;
+        input.value=value;
+        return input;
+      }
+      if (deleting) add(panel,tr('确定删除这条偏好吗？','Delete this preference?'),'strong');
+      const name = !deleting && field(tr('名称','Name'),item?.name);
+      const content = !deleting && field(tr('内容（单行）','Content (one line)'),item?.text);
+      const message = add(panel);
+      message.setAttribute('role','alert');
+      const buttons = row(panel);
+      const cancel = button(buttons,tr('取消','Cancel'),()=>{
+        panel.remove();
+        controls.forEach(b=>b.disabled=false);
+        trigger.focus();
+      });
+      const save = add(buttons,deleting ? tr('确认删除','Confirm deletion') : tr('保存','Save'),'button');
+      save.type='submit';
+      panel.onkeydown=e=>{
+        if (e.key==='Escape') { e.preventDefault(); cancel.click(); }
+      };
+      panel.onsubmit=async e=>{
+        e.preventDefault();
+        if (!current() || save.disabled) return;
+        const params = {action,version:data.version,line:item?.line};
+        if (deleting) params.confirm=true;
+        else Object.assign(params,{name:name.value,text:content.value});
+        for (const el of panel.elements) el.disabled=true;
+        message.textContent=tr('保存中…','Saving…');
+        try {
+          await preferenceRequest(params);
+          if (current()) openView('preferences');
+        } catch (error) {
+          if (!current()) return;
+          for (const el of panel.elements) el.disabled=false;
+          if (error.httpStatus===409) {
+            save.disabled=true;
+            message.textContent=tr('文件已变更，未覆盖。请复制修改后取消并刷新。',
+              'File changed. Copy your edits, cancel and refresh.');
+          } else message.textContent=error.httpStatus===400 ?
+            tr('请填写有效的单行名称和内容，名称不能含 ** 或以 * 结尾。','Enter nonblank single lines. Avoid ** or a trailing * in the name.') :
+            tr('无法确认保存结果，请刷新核对。','Save unconfirmed. Refresh to check.');
+        }
+      };
+      (name || cancel).focus();
+    }
+  }
   async function openView(view,id,project,projectName) {
     const n = ++generation;
     hide();
@@ -422,7 +506,8 @@
     }
     let data;
     try {
-      data = project ? await query('memory_detail',{project}) : await query(view,{id});
+      if (view==='preferences') data = await preferenceRequest({action:'read'});
+      else data = project ? await query('memory_detail',{project}) : await query(view,{id});
       if (project && data.project!==project) throw Error();
     } catch (error) {
       if (Number.isInteger(error?.httpStatus))
@@ -437,6 +522,7 @@
       if (id) button(nav,names().center,()=>openView('center'));
       if (project) overview(nav);
       button(nav,tr('刷新','Refresh'),()=>openView(view,id,project,projectName));
+      if (view==='preferences') return renderPreferences(data,current,nav);
       if (project) return renderMemory(data,projectName);
       if (id) return renderReceipt(id,data);
       if (view==='permissions') add(body,tr('只读 · 审批边界 ','Read only · Approval boundaries ')+data.boundaries+tr(' · 以下为决策状态，授权请联系主控。',' · Decisions below. Contact the Hub for approval.'));
@@ -519,28 +605,35 @@
   });
   function workflow(w, open) {
     if (!w) return '';
-    const line = (label, value) => value ? `<p><b>${esc(label)}</b> ${esc(value)}</p>` : '';
+    const line = (label, value, clamp=false) => value
+      ? `<p${clamp ? ' class="task-description"' : ''}><b>${esc(label)}</b> ${esc(value)}</p>` : '';
     const status = {suggested:tr('建议','Suggested'), confirmed:tr('方向已确认','Direction confirmed'),
-      delegated:tr('委托决定','Delegated')}[w.status] || tr('未选','Undecided');
+      delegated:tr('委托决定','Delegated')}[w.status] || '';
     const result = w.result;
-    const issues = Object.entries(w.issues || {}).filter(([,n])=>n>0);
+    const issues = Object.entries(w.issues || {}).filter(([,n])=>n>0)
+      .map(([key,n])=>[key === 'default' ? tr('一般问题','General issue') : key,n]);
     const paused = issues.filter(([,n])=>n>=3).map(([key])=>key).join(', ');
+    const wrap = html => html ? `<div class="workflow-summary">${html}</div>` : '';
+    const outcome = line(tr('成果','Result'), result?.entry, !open)
+      + line(tr('体验','Try'), (open || result?.entry) && result?.how !== result?.entry && result?.how, !open);
+    const alerts = line(tr('下一步','Next'), w.sample
+      ? tr('只交小样，','Sample only, ') + (translate(w.pending) || tr('等你决定','then pause'))
+      : translate(w.pending) || (w.paused ? tr('等你决定','Awaiting decision') : ''))
+      + line(tr('三轮纠错，暂停复盘','Three corrections, pause for review'),paused);
+    if (!open) return wrap(outcome + alerts);
     const proposals = Object.entries(w.proposals || {}).map(([side, p]) =>
       line(side+' · '+p.origin, p.original)+line(tr('理由','Reason'),p.reason)).join('');
-    return `<div class="workflow-summary">
-      ${line(tr('成果','Result'), result?.entry)}
-      ${line(tr('下一步','Next'),w.sample ? tr('只交小样，等你决定','Sample only, then pause') :
-        translate(w.pending) || (w.paused ? tr('等你决定','Awaiting decision') : ''))}
-      ${line(tr('三轮纠错，暂停复盘','Three corrections, pause for review'),paused)}
-      <details class="task-flow" ${open?'open':''}><summary>${tr('协作记录','Stage notes')} · ${status}</summary>
-      ${line(tr('体验','Try'),result?.how)}${line(tr('已验','Checked'),result?.verified)}
+    const records = `${outcome}${alerts}${line(tr('已验','Checked'),result?.verified)}
       ${line(tr('运行','Run'),result?.run)}${line(tr('原话','Request'),w.request)}
-      ${line(status,w.decision)}${line(tr('决定所据版本','Decision based on'),w.decided_on)}
+      ${line(status || tr('决定','Decision'),w.decision)}${line(tr('决定所据版本','Decision based on'),w.decided_on)}
       ${line(tr('依据','Basis'),w.basis)}${line(tr('来源','Source'),w.source)}
       ${line(tr('委托范围','Scope'),w.scope)}${proposals}
       ${line(tr('分歧','Trade-off'),w.difference)}${line(tr('建议','Recommendation'),w.recommend)}
       ${line(tr('连续纠错','Corrections'),issues.map(([k,n])=>k+' × '+n).join(' · '))}
-      </details></div>`;
+    `.trim();
+    if (!records && !status) return '';
+    const title = [tr('协作记录','Stage notes'), status].filter(Boolean).join(' · ');
+    return wrap(records ? `<details class="task-flow" open><summary>${title}</summary>${records}</details>` : title);
   }
   window.Supervision = {sync,fields,badge,receipt,reviewLabel,workflow};
 })();

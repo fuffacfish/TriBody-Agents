@@ -20,7 +20,7 @@ from . import handover
 from .antigravity import AntigravityMonitor
 from .codex_quota import CodexQuotaMonitor, enabled as codex_quota_enabled
 from .codex_quota import uses_codex
-from .collectors import InboxCollector, collect_local_sessions_metadata
+from .collectors import InboxCollector, codex_hub_count, collect_local_sessions_metadata
 from .config import (HUB_PROVIDERS, _configure_console_utf8, hub_patch, load_config,
                      repo_root, resolve_data_dir, update_config)
 from .deepseek import DeepSeekBalanceMonitor
@@ -177,6 +177,8 @@ class TriBodyApp:
 
     def snapshot(self, force_demo: bool | None = None, lang: str | None = None) -> dict[str, Any]:
         use_demo = self.demo_mode if force_demo is None else force_demo
+        history = []
+        conversations = None
         config = self.store.get_config()
         if use_demo:
             snap = build_demo_snapshot(config, lang=lang)
@@ -189,6 +191,9 @@ class TriBodyApp:
                 agy["activity_status"] = "off"
             gates = self.store.get_gates(limit=None)
             routing = evaluate_routing(quotas, gates, config)
+            history = self.store.scheduler_history()
+            if not self.demo_mode and config["roles"]["hub"]["provider"] == "Codex":
+                conversations = codex_hub_count(self.store, config)
             snap = {
                 "is_demo": False,
                 "server_time": utc_now(),
@@ -202,7 +207,7 @@ class TriBodyApp:
                 "dispatches": self.store.get_dispatches(limit=24),
                 "gate_count": len(gates),
                 "gates": list(reversed(gates[-20:])),
-                "scheduler_recent": scheduler_recent(self.store.scheduler_history()),
+                "scheduler_recent": scheduler_recent(history),
             }
             if config.get("hub_switch"):
                 snap["hub_providers"] = list(HUB_PROVIDERS)
@@ -246,7 +251,7 @@ class TriBodyApp:
                     config["roles"]["executor"], provider="Gemini", model="Gemini 4 Neon")))
         snap["lane"] = config.get("lane", DEFAULT_LANE)
         snap["lane_stats"] = quick_ratio_stats(None if use_demo else self.store)
-        snap["orbit"] = project_orbit(snap)
+        snap["orbit"] = project_orbit(snap, conversations=conversations, history=history)
         if not use_demo and snap.get("executor_provider") != "DeepSeek":
             snap["config"] = config
         return snap
@@ -632,6 +637,34 @@ def make_handler(app: TriBodyApp) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/preferences":
+                from .preferences import Conflict, preferences
+                self.close_connection = True
+                if (self._local_settings_error(hub=True) or self.path != path
+                        or self.headers.get_all("X-TriBody-Local") != ["1"]
+                        or self.headers.get_content_type() != "application/json"
+                        or self.headers.get("Transfer-Encoding")
+                        or len(self.headers.get_all("Host", [])) != 1
+                        or os.getenv("TRIBODY_EXECUTOR_CHILD") == "1"):
+                    self._send_json({"ok": False}, HTTPStatus.FORBIDDEN)
+                    return
+                try:
+                    request = self._read_json_body()
+                    with app._settings_lock:
+                        if app.demo_mode or request.get("demo") is not False:
+                            raise PermissionError()
+                        result = preferences(app.data_dir, request)
+                except PermissionError:
+                    self._send_json({"ok": False}, HTTPStatus.FORBIDDEN)
+                except Conflict:
+                    self._send_json({"ok": False}, HTTPStatus.CONFLICT)
+                except (TypeError, ValueError, RecursionError):
+                    self._send_json({"ok": False}, HTTPStatus.BAD_REQUEST)
+                except OSError:
+                    self._send_json({"ok": False}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                else:
+                    self._send_json(result)
+                return
             body = self._read_json_body()
             if path == "/api/cockpit":
                 if (self._local_settings_error(hub=True) or self.headers.get("X-TriBody-Local") != "1"

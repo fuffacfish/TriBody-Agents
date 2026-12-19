@@ -1,6 +1,13 @@
 # 更新日志 / Changelog
 
-## [Unreleased] — 0.6.0
+## v0.6.0 — 2026-12-19
+
+- 监工台支持查看、新增、编辑和删除本机个人偏好。主控启动时加载偏好，派单简报不包含这些偏好。
+  View, add, edit, and delete personal preferences locally in the supervision panel. The Hub loads them at startup and keeps them out of executor briefs.
+- 星图显示执行星的推理强度和当前任务，详情中列出关联任务标题。
+  The orbit shows the Executor’s reasoning effort and current activity. Its detail panel lists linked task titles.
+- 工作流 1.1 支持用 `workflow --sample` 限定本次只交付小样。交付后原任务暂停，等待用户反馈。
+  Workflow 1.1 adds `workflow --sample` to limit a run to a sample. The task pauses after delivery for user feedback.
 
 - P0/P1 精简驾驶舱与任务列表，统一 5h/7d 额度卡高度和深色滚动条。3D 星图显示实时模型，支持 `Ctrl+滚轮` 缩放。
   P0/P1 simplify the cockpit and task list, align 5h/7d quota cards, and standardize dark scrollbars. The 3D orbit shows live models and supports Ctrl+wheel zoom.
@@ -23,8 +30,8 @@
   Remove the project icon's white border and use transparent rounded corners.
 - 桌面启动器支持 `--lan`，只读监工使用 `serve --lan --read-only-lan`，服务端加强远程控制请求的 `Host` 与 `Origin` 校验。TriBody 运行 `agy usage --json` 时禁用 CLI 自动更新。
   Add desktop launcher `--lan` support and tighten server-side `Host` and `Origin` checks for remote controls. Read-only supervision uses `serve --lan --read-only-lan`. Disable CLI auto-update when TriBody runs `agy usage --json`.
-- 新增只读 `probe` 和一键 `configure`。Codex 派单按复杂度选档，simple/normal 使用 GPT-6.2 Sol low/medium，complex/expert 使用 GPT-6.3 Astra medium/high。
-  Add read-only `probe` and one-command `configure`. Codex dispatch uses GPT-6.2 Sol low/medium for simple/normal and GPT-6.3 Astra medium/high for complex/expert.
+- 新增只读 `probe` 和一键 `configure`。Codex 派单默认按复杂度选档，simple 使用 GPT-6.2 Sol medium，normal、complex、expert 分别使用 GPT-6.3 Astra low、medium、high。
+  Add read-only `probe` and one-command `configure`. Codex dispatch defaults to GPT-6.2 Sol medium for simple tasks and GPT-6.3 Astra low, medium, and high for normal, complex, and expert tasks respectively.
 - Expose the executor profile and bilingual guidance in routing results while retaining existing summaries. Add a [model upgrade checklist](docs/MODEL_UPGRADE_PLAYBOOK.md).
 
 ## v0.5.0 — 2026-12-12

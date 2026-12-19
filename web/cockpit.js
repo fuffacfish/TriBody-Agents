@@ -658,7 +658,7 @@
       if (['noteDone','noteReview','noteBlocked','notePlan','noteIntake','noteRunning','noteUnknown'].some(key => first === t(key))) continue;
       return first;
     }
-    return i18n.getLang() === 'zh' ? '任务说明待补充' : 'Description pending';
+    return '';
   }
 
   function renderTasks() {
@@ -697,28 +697,21 @@
     $('recentDone').hidden = !recent.length;
     $('recentDone').querySelector('summary').textContent = `${t('taskRecent')} ${recent.length}`;
 
-    const stageLabel = s => ({
-      intake: t('stageIntake'),
-      plan: t('stagePlan'),
-      execute: t('stageExecute'),
-      review: t('stageReview'),
-      done: t('stageDone'),
-    }[s] || s || '');
-
     const list = $('tasksList');
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
     const scroll = list.scrollTop;
     const row = focused?.closest('article');
-    const action = focused?.matches('.superLevel') ? '.superLevel' :
+    const action =
       ['receipt', 'inspect-task', 'task-rework', 'next'].map(key => `[data-${key}]`)
         .find(selector => focused?.matches(selector));
-    const expanded = new Set([...list.querySelectorAll('.task-flow[open]')].map(el=>el.closest('article').dataset.taskId));
     const cards = items => items.map(task => {
       const rInfo = roles[task.owner] || {};
       const color = rInfo.color || '#22d3ee';
       const handedOver = !ro && !state.is_demo && task.handover_confirmed === true;
       const reviewed = Boolean(task.review_progress?.attempts);
       const canMutate = !ro && !state.is_demo && !handedOver && !reviewed && !isHistory(task) && !stoppedReview(task);
+      const flow = state.task_details_hidden ? null : task.workflow;
+      const summary = flow?.result?.entry ? '' : taskDescription(task);
       const canClose = task.status === 'review' && task.receipt_verified === true && !task.active_run_id;
       return `
         <article class="task-row" data-task-id="${esc(task.task_id)}" style="--task-color:${esc(color)}">
@@ -729,26 +722,15 @@
             </div>
             ${taskBadge(task)}
           </div>
-          <p class="task-notes task-description">${esc(taskDescription(task))}</p>
-          ${window.Supervision.workflow(task.workflow, expanded.has(task.task_id))}
-          ${archiveInfo(task)}
-          <div class="task-meta">
-            <span>${esc(task.task_id)}</span>
-            ${window.Supervision.badge(task.acceptance_plan)}
-            ${task.review_progress ? `<span>${esc(window.Supervision.reviewLabel(task.review_progress))}</span>` : ''}
-            <span>${esc(rInfo.name || task.owner)}</span>
-            <span>${esc(task.project)}</span>
-            <span>${esc(stoppedReview(task) ? t('stageReview') : stageLabel(task.stage))}</span>
-            <span>${formatAgo(task.updated_at)}</span>
-            ${task.rework_count ? `<span>R${task.rework_count}</span>` : ''}
-            ${task.receipt_verified === true && !task.acceptance_plan ? '<span>SHA-256 ✓</span>' : ''}
-          </div>
-          ${reviewed && !handedOver && !isHistory(task) ? `<p class="task-notes">${t('reviewControl')}</p>` : ''}
+          ${summary ? `<p class="task-notes task-description">${esc(summary)}</p>` : ''}
+          ${window.Supervision.workflow(flow)}
+          ${!summary && stoppedReview(task) ? `<p class="task-notes">${t('reviewStopped')}</p>` : ''}
           ${handedOver ? `<p class="task-notes">${t('handedOver')}</p>` : ''}
           ${canMutate && task.status === 'review' && !canClose ? `<p class="task-notes">${t('needsReceipt')}</p>` : ''}
           <div class="task-actions">
-            ${task.status === 'archived' ? '' : window.Supervision.receipt(task.task_id)}
+            ${verifiedLabel(task)}
             <button type="button" data-inspect-task="${esc(task.task_id)}">${t('inspectBtn')}</button>
+            ${task.status === 'archived' ? '' : window.Supervision.receipt(task.task_id)}
             ${canMutate && task.status !== 'review' ? `<button type="button" data-task-status="${esc(task.task_id)}" data-next="review">${t('markReview')}</button>` : ''}
             ${canMutate ? `<button type="button" data-task-rework="${esc(task.task_id)}">${t('markRework')}</button>` : ''}
             ${canMutate && canClose ? `<button type="button" data-task-status="${esc(task.task_id)}" data-next="done">${t('markDone')}</button>` : ''}
@@ -769,7 +751,19 @@
     list.scrollTop = scroll;
   }
 
+  function verifiedLabel(task) {
+    return task.receipt_verified === true
+      ? `<span class="badge" data-status="done">${i18n.getLang() === 'zh' ? '验收通过' : 'Acceptance passed'}</span>` : '';
+  }
+
   function openTaskDetail(taskId) {
+    const stageLabel = s => ({
+      intake: t('stageIntake'),
+      plan: t('stagePlan'),
+      execute: t('stageExecute'),
+      review: t('stageReview'),
+      done: t('stageDone'),
+    }[s] || s || '');
     const task = (state?.tasks || []).find(x => x.task_id === taskId);
     if (!task) return;
     inspectedTask = task;
@@ -780,14 +774,23 @@
       : '<p class="empty-note">—</p>';
     const notes = String(task.notes || '').trim();
     const extra = task.local_description || '';
+    const description = extra || notes || taskDescription(task);
     $('taskDetailBody').innerHTML = `
       <div class="task-meta" style="margin-bottom:10px">
         <span>${esc(roles[task.owner]?.name || task.owner)}</span>
         <span>${esc(task.project)}</span>
-        <span>${esc(task.track)}</span>
+        ${task.track ? `<span>${esc(task.track)}</span>` : ''}
+        ${window.Supervision.badge(task.acceptance_plan)}
+        ${task.review_progress ? `<span>${esc(window.Supervision.reviewLabel(task.review_progress))}</span>` : ''}
+        <span>${esc(stoppedReview(task) ? t('stageReview') : stageLabel(task.stage))}</span>
+        <span>${formatAgo(task.updated_at)}</span>
+        ${task.rework_count ? `<span>R${task.rework_count}</span>` : ''}
+        ${verifiedLabel(task)}
         ${taskBadge(task)}
       </div>
-      <p class="task-description">${esc(extra || notes || taskDescription(task))}</p>
+      ${description ? `<p class="task-description">${esc(description)}</p>` : ''}
+      ${task.review_progress?.attempts && !task.handover_confirmed && !isHistory(task) ? `<p class="task-notes">${t('reviewControl')}</p>` : ''}
+      ${state.task_details_hidden ? '' : window.Supervision.workflow(task.workflow, true)}
       ${archiveInfo(task)}
       ${extra && notes && extra !== notes ? `<p class="task-description">${esc(notes)}</p>` : ''}
       <h3 style="font-size:12px;color:var(--ink-3);margin:0 0 8px">${t('detailEvents')}</h3>
@@ -927,7 +930,7 @@
     renderTasks();
     renderFeeds();
     renderRoleCustomizer();
-    orbitScene.update(state?.orbit);
+    orbitScene.update(state?.orbit, state);
     positionOpenPopovers();
   }
 

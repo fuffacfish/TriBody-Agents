@@ -592,10 +592,12 @@
 
         function candidates(stars) {
           return stars.map((p, i) => {
-            const { w: lw, h: lh } = nodeSizes[rows[i].p.id];
+            const id = rows[i].p.id;
+            const { w: lw, h: lh } = nodeSizes[id];
+            const gap = id === 'executor' ? 21 : 14;
             const y = p.y - lh / 2, bottom = y + lh;
             return [-1, 1].map(side => {
-              const x = p.x + side * (p.r + 14 + lw / 2) - lw / 2;
+              const x = p.x + side * (p.r + gap + lw / 2) - lw / 2;
               const right = x + lw;
               let cost = 3 * risk(Math.min(x, w - right));
               for (const q of stars) {
@@ -862,26 +864,31 @@
         const pKey = { normal: 'pressureNormal', warning: 'pressureWarning', critical: 'pressureCritical' }[n.pressure] || 'pressureUnknown';
         const activity = i18n.activityLabel(n);
         const windows = window.TriBodyCodexQuota.rows(n);
-        const satsHtml = n.satellites?.length
+        const unknownChats = n.active_conversation_count === null;
+        const exec = n.id === 'executor';
+        const [effort, work] = exec ? activityLines(n, lang) : [];
+        const satsHtml = exec
+          ? (n.titles.length ? `<ul>${n.titles.map(title => `<li>${esc(title)}</li>`).join('')}</ul>` : '')
+          : n.satellites?.length
           ? `<ul>${n.satellites.map(s => `<li><strong>${esc(s.id)}</strong> · ${esc(s.label)}</li>`).join('')}</ul>`
-          : `<p class="empty-note">${t('orbitNoSat')}</p>`;
+          : `<p class="empty-note">${t(unknownChats ? 'unknown' : 'orbitNoSat')}</p>`;
 
         content.innerHTML = `
           <div class="orbit-card-heading">
             <h2>${esc(n.name)}${provider ? ` · ${esc(provider)}` : ''}</h2>
             <span class="pressure-tag" data-pressure="${esc(n.pressure)}">${ds ? 'API' : t(pKey)}</span>
-            <small class="empty-note">${esc(lang === 'zh' ? n.role_zh : n.role_en)} · ${esc(n.active ? t('statusInProgress') : (lang === 'zh' ? '空闲' : 'Idle'))} · ${lang === 'zh' ? '并发' : 'Concurrent'} ${Number(n.concurrent) || 0}</small>
+            <small class="empty-note">${esc(lang === 'zh' ? n.role_zh : n.role_en)} · ${esc(unknownChats ? t('unknown') : n.active ? t('statusInProgress') : (lang === 'zh' ? '空闲' : 'Idle'))}${exec ? '' : ` · ${lang === 'zh' ? '并发' : 'Concurrent'} ${unknownChats ? '—' : Number(n.concurrent) || 0}`}</small>
           </div>
           <dl>
-            <div><dt>${t(ds && n.id === 'hub' ? 'dsEntry' : 'model')}</dt><dd>${esc(n.model || t('unknown'))}</dd></div>
+            <div><dt>${t(ds && n.id === 'hub' ? 'dsEntry' : 'model')}</dt><dd>${esc(n.model || t('unknown'))}${exec ? ' · ' + esc(effort) : ''}</dd></div>
             ${ds && n.id !== 'hub' && n.shared_with ? '' : `<div><dt>${t(ds ? 'dsBalance' : 'remaining')}</dt><dd>${pct}</dd></div>`}
             ${ds ? `<div><dt>${t('dsBilling')}</dt><dd>${t('dsMetered')}</dd></div>` : activity || !windows ? `<div><dt>${t(activity ? 'agyActivity' : 'burnRate')}</dt><dd>${activity || burn}</dd></div>` : ''}
             ${ds || windows ? '' : `<div><dt>${t(activity ? 'agyWindow' : 'eta')}</dt><dd>${activity ? esc(i18n.quotaWindow(n)) : eta}</dd></div>`}
-            <div><dt>${t('satellites')}</dt><dd>${n.active_session_count ?? i18n.sessionCount(n)}</dd></div>
+            ${exec ? '' : `<div><dt>${t('satellites')}</dt><dd>${unknownChats ? '—' : n.active_session_count ?? i18n.sessionCount(n)}</dd></div>`}
           </dl>
           ${windows}
           <div class="orbit-sats">
-            <h3>${t('orbitSatHeading')}</h3>
+            <h3>${exec ? esc(work) : t('orbitSatHeading')}</h3>
             ${satsHtml}
           </div>
           ${options.standalone ? '' : `
@@ -891,6 +898,42 @@
             </div>
           `}
         `;
+      }
+
+      function executorNode(n, snapshot = {}) {
+        const tasks = new Map((snapshot.tasks || []).map(t => [t.task_id, t]));
+        const runs = new Map([...tasks.values()].filter(t => t.active_run_id)
+          .map(t => [t.active_run_id, t.task_id]));
+        const ids = new Set();
+        const sessions = (snapshot.sessions || []).filter(s => s.role === 'executor' && s.status === 'running');
+        let linked = false;
+        for (const s of [...sessions, ...(n.satellites || [])]) {
+          const id = s.task_id || runs.get(s.session_id || s.id);
+          if (!id) continue;
+          linked = true;
+          const task = tasks.get(id);
+          if (!task?.status || task.status === 'in_progress') ids.add(id);
+        }
+        const count = n.executing_task_count ?? (linked ? ids.size :
+          n.active_session_count ?? (sessions.length || n.satellites?.length || 0));
+        const titles = snapshot.task_details_hidden || n.task_details_hidden ? [] :
+          [...ids].slice(0, count).map(id => tasks.get(id)?.title?.trim() || id);
+        return { ...n, executing_task_count: count, titles: [...new Set(titles)] };
+      }
+
+      function activityLines(n, lang) {
+        const zh = lang === 'zh';
+        if (n?.id === 'hub' && 'active_conversation_count' in n) {
+          return [(zh ? '活跃对话 ' : 'Active chats ') + (n.active_conversation_count ?? '—')];
+        }
+        if (n?.id !== 'executor') return [];
+        const names = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
+        const levels = (n.executing_task_count && n.active_efforts || []).map(e =>
+          Object.hasOwn(names, e) ? (zh ? names[e] : e) : '—');
+        return [
+          (zh ? '思考 ' : 'Effort ') + (levels.join('/') || '—'),
+          (zh ? '执行任务 ' : 'Running tasks ') + (n.executing_task_count ?? 0),
+        ];
       }
 
       function renderLabels() {
@@ -913,12 +956,18 @@
           const code = { hub: 'Hub', executor: 'Exec', advisor: 'Adv' }[id];
           const model = formatModel(m.model).replace(/^(DeepSeek|Gemini|Claude|Codex)[ -]+/i, '').replace(/-/g, ' ');
           const count = Number(n?.concurrent) || 0;
-          const status = n?.active ? t('statusInProgress') : (lang === 'zh' ? '空闲' : 'Idle');
-          const full = [m.name, m.role_zh, lang === 'en' && m.role_en, m.provider, m.model || t('unknown'),
-            status, (lang === 'zh' ? '并发 ' : 'Concurrent ') + count].filter(Boolean).join(' · ');
+          const lines = activityLines(n || { id }, lang);
+          const effort = id === 'executor' ? lines.shift() : '';
+          const modelLine = (model || t('unknown')) + (effort ? ' · ' + effort : '');
+          const status = n?.active_conversation_count === null ? t('unknown')
+            : n?.active ? t('statusInProgress') : (lang === 'zh' ? '空闲' : 'Idle');
+          const full = effort ? [code + ' ' + m.provider, modelLine, ...lines].join(' · ')
+            : [m.name, m.role_zh, lang === 'en' && m.role_en, m.provider, m.model || t('unknown'),
+            status, ...(lines.length ? lines : [(lang === 'zh' ? '并发 ' : 'Concurrent ') + count])].filter(Boolean).join(' · ');
           b.title = full;
           b.setAttribute('aria-label', full);
-          const nextHtml = `<strong><span>${code}</span> ${esc(m.provider)}</strong><small>${esc(model || t('unknown'))}${count ? ' · ' + count : ''}${n?.active ? '<i></i>' : ''}</small>`;
+          const nextHtml = `<strong><span>${code}</span> ${esc(m.provider)}</strong><small>${esc(modelLine)}${!lines.length && count ? ' · ' + count : ''}${n?.active ? '<i></i>' : ''}</small>`
+            + lines.map(line => `<small>${esc(line)}</small>`).join('');
           if (nextHtml !== lastButtonHtml[id]) {
             b.innerHTML = nextHtml;
             lastButtonHtml[id] = nextHtml;
@@ -1142,9 +1191,10 @@
       invalidate();
 
       return {
-        update(orbitState) {
+        update(orbitState, snapshot) {
           if (!orbitState) return;
-          state = orbitState;
+          state = { ...orbitState, nodes: (orbitState.nodes || []).map(n =>
+            n.id === 'executor' ? executorNode(n, snapshot) : n) };
           offline = false;
           for (const node of orbitState.nodes || []) {
             if (models[node.id]) {

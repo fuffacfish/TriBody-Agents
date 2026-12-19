@@ -8,7 +8,9 @@ from typing import Any
 
 from .config import ROLE_IDS
 from .codex_quota import SOURCE as CODEX_QUOTA_SOURCE
-from .codex_quota import uses_codex
+from .scheduler import EFFORTS
+
+_DISPLAY_EFFORTS = (*EFFORTS, "xhigh", "max")
 
 
 def _is_fresh(stamp: str | None, now: dt.datetime, window_sec: int = 300) -> bool:
@@ -34,7 +36,8 @@ def _time(stamp: Any) -> dt.datetime | None:
         return None
 
 
-def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
+def project_orbit(snapshot: dict[str, Any], *, conversations: int | None = None,
+                  history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Project cockpit state into 3D orbit nodes, session satellites, directed arcs, and logs."""
     now = dt.datetime.now(dt.timezone.utc)
     config = snapshot.get("config", {})
@@ -65,14 +68,21 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
         tracked = role_id in auto.get("roles", {})
         sats: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        executor_ids = set()
+        linked = set()
         live_model = scheduler_model = ""
-        for s in sessions:
+        desktop = role_id == "hub" and not is_demo and rc.get("provider") == "Codex"
+        for s in ([] if desktop else sessions):
             if s.get("role") != role_id or s.get("status") != "running":
                 continue
             if role_id == "executor" and rc.get("provider") in ("Gemini", "DeepSeek") and str(s.get("session_id","")).startswith("COL-EXE-"):
                 continue
             sid = str(s.get("session_id") or "")
             scheduler_model = scheduler_model or run_models.get(sid, "")
+            if role_id == "executor" and sid and s.get("source") != "antigravity":
+                executor_ids.add(sid)
+                if s.get("task_id"):
+                    linked.add(s["task_id"])
             if tracked and s.get("source") != "antigravity":
                 continue
             live_model = live_model or s.get("model")
@@ -84,7 +94,10 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
                     "task_id": s.get("task_id"),
                 })
         active_sessions = len(sats)
-        for t in ([] if tracked else tasks):
+        if desktop:
+            sats = [{"id": f"Hub-{i+1}", "label": "Codex Desktop", "task_id": None}
+                    for i in range(min(conversations or 0, 8))]
+        for t in ([] if tracked or desktop or role_id == "executor" else tasks):
             if t.get("owner") == role_id and t.get("status") == "in_progress":
                 tid = str(t.get("task_id") or "")
                 if tid and not any(s.get("task_id") == tid for s in sats):
@@ -112,8 +125,25 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
         if tracked:
             state = "idle" if auto.get("activity_status") == "ok" and not auto.get("unattributed") else "unknown"
             telemetry = {"activity": "running" if sats else state, "pool": q.get("pool")}
-        if role_id == "executor" and not is_demo and uses_codex(config):
+        if desktop:
+            telemetry["active_conversation_count"] = conversations
+        if role_id == "executor":
             telemetry["active_session_count"] = active_sessions
+            telemetry["executing_task_count"] = len({
+                t["task_id"] for t in tasks if t.get("status") == "in_progress"
+                and t.get("task_id") in linked
+            })
+            efforts = {}
+            rows = reversed(history) if history is not None else snapshot.get("scheduler_recent", [])
+            for row in rows:
+                if len(efforts) == len(executor_ids):
+                    break
+                if row.get("run_id") in executor_ids and row.get("phase") == "before":
+                    efforts.setdefault(row["run_id"], row.get("effort"))
+            telemetry["active_efforts"] = [e for e in _DISPLAY_EFFORTS if e in efforts.values()]
+            if len(efforts) < max(active_sessions, len(executor_ids)) or any(
+                    e not in _DISPLAY_EFFORTS for e in efforts.values()):
+                telemetry["active_efforts"].append(None)
         if q.get("source") == "deepseek_api":
             telemetry.update(balance_status=q.get("status"), **{k: q.get(k) for k in
                              ("balance_display", "currency", "total_balance", "key_configured", "dsh_found")})
@@ -145,7 +175,7 @@ def project_orbit(snapshot: dict[str, Any]) -> dict[str, Any]:
             "synced_at": synced_at,
             "reliability": reliability,
             "pressure": pressure,
-            "concurrent": len(sats),
+            "concurrent": (conversations or 0) if desktop else len(sats),
             "satellites": sats[:8],
             "active": len(sats) > 0,
         })
